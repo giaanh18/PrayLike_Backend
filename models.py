@@ -1,0 +1,34 @@
+from sqlalchemy import Column, Integer, Text, DateTime,String
+from database import Base
+from datetime import datetime
+from pytz import timezone, UTC
+
+# 建立台北時區
+TZ = timezone('Asia/Taipei')
+
+def get_taipei_time():
+    return datetime.now(TZ).replace(tzinfo=None)
+
+class Post(Base):
+    __tablename__ = "create_post"
+    sn = Column(Integer, primary_key=True, autoincrement=True)  # 新的主鍵
+    docid = Column(String(255), nullable=True, unique=True)
+    userid = Column(String(100), nullable=False)
+    content = Column(Text, nullable=False)
+    datetime = Column(DateTime, default=get_taipei_time)
+    uuid = Column(String(255), nullable=True)
+    parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
+    event = Column(String, nullable=False)    # "post" 或 "comment"
+    def to_dict(self):
+        return {
+            "sn": self.sn,  # 新增 sn
+            "docid": self.docid,  # 現在是 UUID 字串
+            "userid": self.userid,
+            "content": self.content,
+            "datetime": self.datetime.strftime('%Y-%m-%d %H:%M:%S') if self.datetime else None,
+            "uuid": self.uuid,
+            "parent_docid":self.parent_docid,
+            "event":self.event,
+            "timezone": "Asia/Taipei"
+            
+        }

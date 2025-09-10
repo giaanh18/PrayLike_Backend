@@ -1,0 +1,36 @@
+from fastapi import FastAPI
+from database import create_tables
+from api import router
+import uvicorn
+from fastapi.middleware.cors import CORSMiddleware
+
+# 建立資料表
+create_tables()
+app = FastAPI(
+    title="CMS API",
+    version="1.0.0",
+    description="CMS"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+# 包含 API 路由
+app.include_router(router)
+@app.get("/")
+def read_root():
+    return {
+        "message": "貼文系統API啟動",
+        "version": "1.0.0",
+        "endpoints": {
+            "上傳貼文": "POST /api/posts",
+            "取得貼文列表": "GET /api/pages", 
+            "分頁查詢": "GET /api/pages?page=1&limit=10"
+        }
+    }
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8080)
