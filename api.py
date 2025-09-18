@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from ycoin.ycoin_service import safe_award_for_postlike
 from database import get_db
 from models import Post
 from pydantic import BaseModel
@@ -20,7 +21,7 @@ class PostCreate(BaseModel):
 class CommentCreate(BaseModel):
     userid: str
     content: str
-    sn: int
+    docid: str
 
 
 class WitnessCreate(BaseModel):
@@ -54,6 +55,10 @@ def create_post(post: PostCreate, db: Session = Depends(get_db)):
         db.add(db_post)
         db.commit()
         db.refresh(db_post)
+        try:
+            safe_award_for_postlike(db, post_obj=db_post)
+        except Exception:
+            pass
 
         return {
             "status": "success",
@@ -72,16 +77,20 @@ def create_post(post: PostCreate, db: Session = Depends(get_db)):
 def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
     """新增留言"""
     try:
-        # 找到要留言的原貼文（使用 SN 和 event 欄位）
+        docid = comment.docid.strip()
+        if not docid:
+            raise HTTPException(status_code=400, detail="docid 不可為空")
+
+        # 找到要留言的原貼文（使用 docid 和 event 欄位）
         target_post = db.query(Post).filter(
-            Post.sn == comment.sn,
+            Post.docid == docid,
             Post.event.in_(["post", "witness"])  # 確保是貼文
         ).first()
 
         if not target_post:
             raise HTTPException(
                 status_code=404,
-                detail=f"找不到 SN {comment.sn} 的貼文"
+                detail=f"找不到 docid {docid} 的貼文"
             )
 
         # 建立留言記錄
@@ -96,6 +105,10 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
         db.add(db_comment)
         db.commit()
         db.refresh(db_comment)
+        try:
+            safe_award_for_postlike(db, post_obj=db_comment)
+        except Exception:
+            pass
 
         return {
             "status": "success",
@@ -108,7 +121,7 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
                         target_post.content) > 50 else target_post.content
                 }
             },
-            "message": f"成功對貼文 #{comment.sn} 留言"
+            "message": f"成功對貼文 {docid} 留言"
         }
 
     except Exception as e:
@@ -213,6 +226,10 @@ def create_witness(witness: WitnessCreate, db: Session = Depends(get_db)):
         db.add(db_witness)
         db.commit()
         db.refresh(db_witness)
+        try:
+            safe_award_for_postlike(db, post_obj=db_witness)
+        except Exception:
+            pass
 
         return {
             "status": "success",

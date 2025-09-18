@@ -3,6 +3,7 @@ from database import create_tables
 from api import router
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
+from ycoin.ycoin_router import router as ycoin_router
 
 # 建立資料表
 create_tables()
@@ -21,6 +22,9 @@ app.add_middleware(
 )
 # 包含 API 路由
 app.include_router(router)
+app.include_router(ycoin_router)
+
+
 @app.get("/")
 def read_root():
     return {
@@ -28,9 +32,11 @@ def read_root():
         "version": "1.0.0",
         "endpoints": {
             "上傳貼文": "POST /api/posts",
-            "取得貼文列表": "GET /api/pages", 
+            "取得貼文列表": "GET /api/pages",
             "分頁查詢": "GET /api/pages?page=1&limit=10"
         }
     }
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8080)
