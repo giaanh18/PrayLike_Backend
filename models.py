@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Text, DateTime,String
+from sqlalchemy import Column, Integer, Text, DateTime, String
 from database import Base
 from datetime import datetime
 from pytz import timezone, UTC
@@ -19,6 +19,7 @@ class Post(Base):
     uuid = Column(String(255), nullable=True)
     parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
     event = Column(String, nullable=False)    # "post" 或 "comment"
+    category = Column(String(50), nullable=True)  # 新增 category 欄位
     def to_dict(self):
         return {
             "sn": self.sn,  # 新增 sn
@@ -29,6 +30,6 @@ class Post(Base):
             "uuid": self.uuid,
             "parent_docid":self.parent_docid,
             "event":self.event,
-            "timezone": "Asia/Taipei"
-            
+            "timezone": "Asia/Taipei",
+            "category": self.category
         }

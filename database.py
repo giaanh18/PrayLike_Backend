@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
@@ -21,3 +21,10 @@ def get_db():
 
 def create_tables():
     Base.metadata.create_all(bind=engine)
+
+    # Ensure legacy databases pick up new nullable columns without manual migrations.
+    with engine.connect() as connection:
+        inspector = inspect(connection)
+        columns = {column['name'] for column in inspector.get_columns('create_post')}
+        if 'category' not in columns:
+            connection.execute(text("ALTER TABLE create_post ADD COLUMN category VARCHAR(100)"))
