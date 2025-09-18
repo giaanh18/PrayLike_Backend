@@ -6,27 +6,49 @@ from pydantic import BaseModel
 from typing import Optional
 import math
 import uuid
+
 router = APIRouter(prefix="/api")
+
+
 class PostCreate(BaseModel):
     userid: str
     content: str
     uuid: Optional[str] = None
+    category: Optional[str] = None
+
+
 class CommentCreate(BaseModel):
     userid: str
     content: str
-    sn: int  
+    sn: int
+
+
+class WitnessCreate(BaseModel):
+    userid: str
+    content: str
+    parent_docid: str
+
+
 @router.post("/posts")
 def create_post(post: PostCreate, db: Session = Depends(get_db)):
     """上傳貼文"""
     try:
         # 手動生成 docid
         generated_docid = str(uuid.uuid4())
-        
+
+        valid_categories = ["Personal & Family", "Church & Ministry", "Kingdom Prayer", "Tribe Prayer", None]
+        if post.category not in valid_categories:
+            raise HTTPException(
+                status_code=400,
+                detail=f"無效的分類: {post.category}。有效分類為: {', '.join([c for c in valid_categories if c])}"
+            )
+
         db_post = Post(
             docid=generated_docid,  # 手動設定 docid
             userid=post.userid,
             content=post.content,
             uuid=post.uuid,  # 可選的 uuid，可能是 None
+            category=post.category,
             event="post"
         )
         db.add(db_post)
@@ -38,9 +60,14 @@ def create_post(post: PostCreate, db: Session = Depends(get_db)):
             "data": db_post.to_dict(),
             "message": "發文成功"
         }
+    except HTTPException as e:
+        db.rollback()
+        raise e
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"發布失敗: {str(e)}")
+
+
 @router.post("/comment")
 def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
     """新增留言"""
@@ -48,15 +75,15 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
         # 找到要留言的原貼文（使用 SN 和 event 欄位）
         target_post = db.query(Post).filter(
             Post.sn == comment.sn,
-            Post.event == "post"  # 確保是貼文
+            Post.event.in_(["post", "witness"])  # 確保是貼文
         ).first()
-        
+
         if not target_post:
             raise HTTPException(
-                status_code=404, 
+                status_code=404,
                 detail=f"找不到 SN {comment.sn} 的貼文"
             )
-        
+
         # 建立留言記錄
         db_comment = Post(
             docid=None,  # 設為 None，因為留言不應該有 docid
@@ -65,11 +92,11 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
             parent_docid=target_post.docid,  # 指向原貼文的 docid
             event="comment"  # 設定為 "comment" 事件
         )
-        
+
         db.add(db_comment)
         db.commit()
         db.refresh(db_comment)
-        
+
         return {
             "status": "success",
             "data": {
@@ -77,45 +104,61 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
                 "target_post": {
                     "sn": target_post.sn,
                     "docid": target_post.docid,
-                    "content": target_post.content[:50] + "..." if len(target_post.content) > 50 else target_post.content
+                    "content": target_post.content[:50] + "..." if len(
+                        target_post.content) > 50 else target_post.content
                 }
             },
             "message": f"成功對貼文 #{comment.sn} 留言"
         }
-        
+
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"留言失敗: {str(e)}")
+
+
 @router.get("/page")
 def get_posts(
-    userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
-    event: Optional[str] = Query(None, description="事件類型"),
-    page: int = Query(1, ge=1, description="頁碼"),
-    limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
-    db: Session = Depends(get_db)
+        userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
+        event: Optional[str] = Query(None, description="事件類型"),
+        category: Optional[str] = Query(None, description="貼文分類"),  # 新增分類參數
+        page: int = Query(1, ge=1, description="頁碼"),
+        limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
+        db: Session = Depends(get_db)
 ):
     """
-    分頁API，支援根據事件類型篩選
+    分頁API，支援根據事件類型和分類篩選
     """
     try:
         base_query = db.query(Post)
-        
+
         # 如果指定用戶ID，則過濾特定用戶
         if userid is not None:
             base_query = base_query.filter(Post.userid == userid)
-        
+
         # 如果指定事件類型，則過濾事件
         if event is not None:
             base_query = base_query.filter(Post.event == event)
-        
+
+        # 如果指定分類，則過濾分類
+        if category is not None:
+            base_query = base_query.filter(Post.category == category)
+
         # 計算總數和分頁
         total_items = base_query.count()
         total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
         offset = (page - 1) * limit
-        
+
         # 查詢分頁資料（按時間降序排列）
         posts = base_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
-        
+
+        filter_description = []
+        if event:
+            filter_description.append(f"{event}")
+        if category:
+            filter_description.append(f"{category}分類")
+
+        description = "查詢" + ("所有" if not filter_description else "、".join(filter_description)) + "的貼文"
+
         return {
             "status": "success",
             "data": {
@@ -131,11 +174,108 @@ def get_posts(
                 "filter": {
                     "userid": userid,
                     "event": event,
-                    "description": f"查詢{event if event else '所有事件'}的貼文"
+                    "category": category,
+                    "description": description
                 }
             },
-            "message": f"成功取得{event if event else '所有事件'}的貼文，第 {page} 頁，共 {total_pages} 頁，總計 {total_items} 篇"
+            "message": f"成功取得{description}，第 {page} 頁，共 {total_pages} 頁，總計 {total_items} 篇"
         }
-        
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"查詢失敗: {str(e)}")
+
+
+@router.post("/witness")
+def create_witness(witness: WitnessCreate, db: Session = Depends(get_db)):
+    """新增見證"""
+    try:
+        # 要見證的原貼文
+        target_post = db.query(Post).filter(
+            Post.docid == witness.parent_docid,
+        ).first()
+
+        if not target_post:
+            raise HTTPException(
+                status_code=404,
+                detail=f"找不到 docid {witness.parent_docid} 的貼文"
+            )
+
+        # 見證記錄
+        db_witness = Post(
+            docid=str(uuid.uuid4()),
+            userid=witness.userid,
+            content=witness.content,
+            parent_docid=witness.parent_docid,  # 原貼文的 docid
+            event="witness",
+            category=target_post.category
+        )
+
+        db.add(db_witness)
+        db.commit()
+        db.refresh(db_witness)
+
+        return {
+            "status": "success",
+            "data": {
+                "witness": db_witness.to_dict(),
+                "target_post": {
+                    "sn": target_post.sn,
+                    "docid": target_post.docid,
+                    "content": target_post.content,
+                    "category": target_post.category
+                }
+            },
+            "message": "成功對貼文添加見證"
+        }
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"添加見證失敗: {str(e)}")
+
+
+@router.get("/witness-list")
+def get_witness_list(
+        page: int = Query(1, ge=1, description="頁碼"),
+        limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
+        db: Session = Depends(get_db)
+):
+    """獲取見證列表"""
+    try:
+        # 查詢event為witness的記錄
+        base_query = db.query(Post).filter(Post.event == "witness")
+        total_items = base_query.count()
+        total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
+        offset = (page - 1) * limit
+        witnesses = base_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
+
+        # 見證對應的原貼文信息
+        result = []
+        for witness in witnesses:
+            witness_dict = witness.to_dict()
+            # 原貼文
+            if witness.parent_docid:
+                original_post = db.query(Post).filter(
+                    Post.docid == witness.parent_docid
+                ).first()
+                if original_post:
+                    witness_dict["original_post"] = original_post.to_dict()
+            result.append(witness_dict)
+
+        return {
+            "status": "success",
+            "data": {
+                "witnesses": result,
+                "pageinfo": {
+                    "current_page": page,
+                    "total_pages": total_pages,
+                    "total_items": total_items,
+                    "per_page": limit,
+                    "has_next": page < total_pages,
+                    "has_prev": page > 1
+                }
+            },
+            "message": f"成功獲取見證列表，第 {page} 頁，共 {total_pages} 頁，總計 {total_items} 篇見證"
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"獲取見證列表失敗: {str(e)}")

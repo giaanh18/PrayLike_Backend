@@ -1,0 +1,11 @@
+[project]
+name = "amen-api"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.116.2",
+    "pytz>=2025.2",
+    "sqlalchemy>=2.0.43",
+    "uvicorn>=0.35.0",
+]
