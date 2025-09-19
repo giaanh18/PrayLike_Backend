@@ -1,93 +1,116 @@
-# amen api
+# Amen API
 
+Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留言互動、見證紀錄，以及即將推出的 Y 幣獎勵機制。預設使用 SQLite 進行本機開發，亦可透過調整 SQLAlchemy 的連線設定改接其他資料庫。
 
+## 特色
+- 貼文支援分類與自動產生的 `docid`，便於前後端溝通。
+- 以 `docid` 連結留言與見證，確保資料關聯一致。
+- 分頁查詢可依使用者、事件類型、分類進行濾選。
+- 啟動時自動建立資料表，並對舊版資料庫補齊新增欄位。
+- 讀寫權限保護：當版本庫為唯讀狀態時，自動將 SQLite 複製到可寫位置。
 
-## Getting started
+## 專案結構
+- `main.py`：啟動 FastAPI、設定 CORS、掛載路由。
+- `api.py`：定義貼文、留言、見證及查詢等 HTTP 介面。
+- `database.py`：負責 SQLAlchemy Engine / Session 建立與 SQLite 權限處理。
+- `models.py`：SQLAlchemy ORM 模型（目前為 `Post`）及時區工具函式。
+- `run.sh`：啟動腳本，會先啟用 `.venv` 再以 Uvicorn 執行服務。
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## 系統需求
+- Python 3.10 以上
+- `uv`（推薦）或 `pip`
+- macOS / Linux Shell 環境（使用 `run.sh` 時）
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## 本機環境設置
+1. 建立並啟用虛擬環境：
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate
+   ```
+2. 依鎖定清單安裝套件：
+   ```bash
+   uv pip sync uv.lock
+   ```
+   若無法使用 `uv`，可改用：
+   ```bash
+   pip install fastapi uvicorn sqlalchemy pytz
+   ```
+3. 首次執行會自動建立 `posts.db`。若需要重置資料，只要刪除該檔案即可重新生成。
 
-## Add your files
+## 執行服務
+- 開發模式（自動重新載入）：
+  ```bash
+  uvicorn main:app --reload
+  ```
+- 部署類型啟動（啟用 `.venv`，監聽 `0.0.0.0:8080`）：
+  ```bash
+  bash run.sh
+  ```
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## 環境變數
+- `POSTS_DB_PATH`：自訂 SQLite 檔案路徑；相對路徑會以專案根目錄為基準。
+- `POSTS_DB_FALLBACK_DIR`：當原始路徑無法寫入時，用來存放備援資料庫的目錄（預設為系統暫存目錄下的 `amen_api/`）。
 
-```
-cd existing_repo
-git remote add origin https://gitlab.com/andy911128/amen-api.git
-git branch -M main
-git push -uf origin main
-```
+## 資料庫說明
+- 預設使用 `posts.db`；若有敏感資料，請勿將該檔案提交至版控。
+- 更新 schema 時記得調整 `models.py`；`database.py` 的啟動流程會自動建立表與新增可為空欄位。
+- 欲改用其他資料庫（如 Postgres），請調整 `database.py` 中的 `DATABASE_URL` 並移除 SQLite 專用的 `connect_args`。
 
-## Integrate with your tools
+## API 快速上手
+所有端點皆以 `/api` 為前綴。
 
-- [ ] [Set up project integrations](https://gitlab.com/andy911128/amen-api/-/settings/integrations)
+- 新增貼文：
+  ```bash
+  curl -X POST http://localhost:8080/api/posts \
+    -H 'Content-Type: application/json' \
+    -d '{
+      "userid": "u123",
+      "content": "平安，家人們！",
+      "category": "Personal & Family"
+    }'
+  ```
+- 留言（以貼文 `docid` 為關聯）：
+  ```bash
+  curl -X POST http://localhost:8080/api/comment \
+    -H 'Content-Type: application/json' \
+    -d '{
+      "userid": "u123",
+      "content": "一起禱告！",
+      "docid": "<post-docid>"
+    }'
+  ```
+- 新增見證：
+  ```bash
+  curl -X POST http://localhost:8080/api/witness \
+    -H 'Content-Type: application/json' \
+    -d '{
+      "userid": "u456",
+      "content": "神的奇妙帶領",
+      "parent_docid": "<post-docid>"
+    }'
+  ```
+- 查詢分頁貼文：
+  ```bash
+  curl 'http://localhost:8080/api/page?page=1&limit=10&event=post'
+  ```
 
-## Collaborate with your team
+## 測試指南
+- 測試檔放在 `tests/` 目錄，命名建議與模組對應（例如 `tests/test_api_posts.py`）。
+- 建議使用 FastAPI `TestClient` 搭配記憶體 SQLite (`sqlite:///:memory:`)，避免污染本機 `posts.db`。
+- 執行測試：
+  ```bash
+  pytest
+  ```
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+## 開發規範
+- 依 PEP 8 風格撰寫程式碼，使用 4 空白縮排與 snake_case。
+- Pydantic Model 命名建議以 `Create`、`Response` 結尾，清楚表達用途。
+- Commit 訊息使用 50 字以內的英文祈使句（例如 `Add witness pagination`）。
+- 提交 PR 時附上功能範圍、測試結果、資料庫調整或 API 變更等資訊。
 
-## Test and Deploy
+## 開發路線
+- 建置 Y 幣獎勵模組，記錄各事件的發放與使用者餘額。
+- 為現有端點與 Y 幣流程補齊測試。
 
-Use the built-in continuous integration in GitLab.
-
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+## 支援管道
+若有問題或功能需求，請依團隊流程提交 Issue；緊急部署問題請聯絡營運支援窗口。

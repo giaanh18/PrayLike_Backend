@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from ycoin.ycoin_service import safe_award_for_postlike
 from database import get_db
 from models import Post
 from pydantic import BaseModel
-from typing import Optional
+from typing import List, Literal, Optional
 import math
 import uuid
 
@@ -20,7 +21,7 @@ class PostCreate(BaseModel):
 class CommentCreate(BaseModel):
     userid: str
     content: str
-    sn: int
+    docid: str
 
 
 class WitnessCreate(BaseModel):
@@ -29,7 +30,76 @@ class WitnessCreate(BaseModel):
     parent_docid: str
 
 
-@router.post("/posts")
+class PostItem(BaseModel):
+    sn: int
+    docid: Optional[str]
+    userid: str
+    content: str
+    datetime: Optional[str]
+    uuid: Optional[str]
+    parent_docid: Optional[str]
+    event: str
+    timezone: Optional[str]
+    category: Optional[str]
+
+
+class CreatePostResponse(BaseModel):
+    status: Literal["success"]
+    data: PostItem
+    message: str
+
+
+class TargetPostSummary(BaseModel):
+    sn: int
+    docid: Optional[str]
+    content: str
+
+
+class CommentResponseData(BaseModel):
+    comment: PostItem
+    target_post: TargetPostSummary
+
+
+class CreateCommentResponse(BaseModel):
+    status: Literal["success"]
+    data: CommentResponseData
+    message: str
+
+
+class PageInfo(BaseModel):
+    current_page: int
+    total_pages: int
+    total_items: int
+    per_page: int
+    has_next: bool
+    has_prev: bool
+
+
+class PostFilterDescription(BaseModel):
+    userid: Optional[str]
+    event: Optional[str]
+    category: Optional[str]
+    description: str
+
+
+class PostsPageData(BaseModel):
+    posts: List[PostItem]
+    pageinfo: PageInfo
+    filter: PostFilterDescription
+
+
+class GetPostsResponse(BaseModel):
+    status: Literal["success"]
+    data: PostsPageData
+    message: str
+
+
+@router.post(
+    "/posts",
+    response_model=CreatePostResponse,
+    summary="新增貼文",
+    response_description="成功返回新增貼文的內容"
+)
 def create_post(post: PostCreate, db: Session = Depends(get_db)):
     """上傳貼文"""
     try:
@@ -54,6 +124,10 @@ def create_post(post: PostCreate, db: Session = Depends(get_db)):
         db.add(db_post)
         db.commit()
         db.refresh(db_post)
+        try:
+            safe_award_for_postlike(db, post_obj=db_post)
+        except Exception:
+            pass
 
         return {
             "status": "success",
@@ -68,20 +142,29 @@ def create_post(post: PostCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"發布失敗: {str(e)}")
 
 
-@router.post("/comment")
+@router.post(
+    "/comment",
+    response_model=CreateCommentResponse,
+    summary="新增留言",
+    response_description="成功返回留言和目標貼文摘要"
+)
 def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
     """新增留言"""
     try:
-        # 找到要留言的原貼文（使用 SN 和 event 欄位）
+        docid = comment.docid.strip()
+        if not docid:
+            raise HTTPException(status_code=400, detail="docid 不可為空")
+
+        # 找到要留言的原貼文（使用 docid 和 event 欄位）
         target_post = db.query(Post).filter(
-            Post.sn == comment.sn,
+            Post.docid == docid,
             Post.event.in_(["post", "witness"])  # 確保是貼文
         ).first()
 
         if not target_post:
             raise HTTPException(
                 status_code=404,
-                detail=f"找不到 SN {comment.sn} 的貼文"
+                detail=f"找不到 docid {docid} 的貼文"
             )
 
         # 建立留言記錄
@@ -96,6 +179,10 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
         db.add(db_comment)
         db.commit()
         db.refresh(db_comment)
+        try:
+            safe_award_for_postlike(db, post_obj=db_comment)
+        except Exception:
+            pass
 
         return {
             "status": "success",
@@ -108,7 +195,7 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
                         target_post.content) > 50 else target_post.content
                 }
             },
-            "message": f"成功對貼文 #{comment.sn} 留言"
+            "message": f"成功對貼文 {docid} 留言"
         }
 
     except Exception as e:
@@ -116,7 +203,12 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"留言失敗: {str(e)}")
 
 
-@router.get("/page")
+@router.get(
+    "/page",
+    response_model=GetPostsResponse,
+    summary="查詢貼文分頁",
+    response_description="成功返回貼文分頁資料"
+)
 def get_posts(
         userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
         event: Optional[str] = Query(None, description="事件類型"),
@@ -213,6 +305,10 @@ def create_witness(witness: WitnessCreate, db: Session = Depends(get_db)):
         db.add(db_witness)
         db.commit()
         db.refresh(db_witness)
+        try:
+            safe_award_for_postlike(db, post_obj=db_witness)
+        except Exception:
+            pass
 
         return {
             "status": "success",
