@@ -4,6 +4,13 @@ from sqlalchemy import func, desc
 from sqlalchemy.exc import IntegrityError
 from ycoin.ycoin_models import YCoinTransaction
 
+CENT_PER_Y = 100
+# ==== 奬勵設定（以「分」為單位）====
+REWARD_POST = 100  # 1.00Y
+REWARD_COMMENT = 100  # 1.00Y
+REWARD_WITNESS = 100  # 1.00Y
+AMEN_REWARD = 20  # 0.20Y
+
 
 def safe_award_ycoin(
         db: Session,
@@ -36,18 +43,7 @@ def safe_award_ycoin(
         return False
 
 
-def safe_award_for_postlike(
-        db: Session,
-        *,
-        post_obj
-) -> bool:
-    """
-    直接吃你現有 models.Post 物件，依 event 做對應入帳。
-    - post：user+event+source_docid(docid)
-    - comment：user+event+context_docid(parent_docid)（單篇最多 1Y）
-    - witness：user+event+source_docid(docid)
-    """
-    # 你的 Post 欄位（依目前模型猜測）：userid, docid, parent_docid, event
+def safe_award_for_postlike(db: Session, *, post_obj) -> bool:
     event = (getattr(post_obj, "event", None) or "post").lower().strip()
 
     if event == "post":
@@ -55,25 +51,27 @@ def safe_award_for_postlike(
             db,
             user_id=post_obj.userid,
             event_type="post",
-            source_docid=post_obj.docid
+            source_docid=post_obj.docid,
+            amount=REWARD_POST,  # 1Y -> 100 分
         )
     elif event == "comment":
         return safe_award_ycoin(
             db,
             user_id=post_obj.userid,
             event_type="comment",
-            source_docid=getattr(post_obj, "docid", None),  # 留言自己的 docid（可選）
-            context_docid=getattr(post_obj, "parent_docid", None),  # 被留言的貼文 docid（用來限制單篇 1Y）
+            source_docid=getattr(post_obj, "docid", None),
+            context_docid=getattr(post_obj, "parent_docid", None),
+            amount=REWARD_COMMENT,  # 1Y -> 100 分
         )
     elif event == "witness":
         return safe_award_ycoin(
             db,
             user_id=post_obj.userid,
             event_type="witness",
-            source_docid=post_obj.docid
+            source_docid=post_obj.docid,
+            amount=REWARD_WITNESS,  # 1Y -> 100 分
         )
     else:
-        # 未知事件不給獎
         return False
 
 
@@ -105,28 +103,58 @@ def list_transactions(
     return rows, total_items, total_pages
 
 
-def leaderboard(
-        db: Session,
-        *,
-        period: str = "all",  # 'weekly' | 'monthly' | 'all'
-        limit: int = 20
-):
-    from datetime import datetime, timedelta
-    now = datetime.now()
-    start = None
-    if period == "weekly":
-        start = now - timedelta(days=7)
-    elif period == "monthly":
-        start = now - timedelta(days=30)
+def ensure_amen_granted(db: Session, *, user_id: str, post_docid: str) -> bool:
+    """
+    確保 'amen' 對同一 user+post 只會存在一筆 +20 分的交易。
+    若已存在就不重複新增；若不存在就新增一筆。
+    回傳 True 表示本次有新增；False 表示原本就有（無需動作）。
+    """
+    existed = db.query(YCoinTransaction).filter(
+        YCoinTransaction.user_id == user_id,
+        YCoinTransaction.event_type == "amen",
+        YCoinTransaction.context_docid == post_docid,
+        YCoinTransaction.amount == AMEN_REWARD
+    ).first()
+    if existed:
+        return False
 
-    q = db.query(
-        YCoinTransaction.user_id.label('user_id'),
-        func.sum(YCoinTransaction.amount).label('ycoin')
+    tx = YCoinTransaction(
+        user_id=user_id,
+        event_type="amen",
+        context_docid=post_docid,
+        amount=AMEN_REWARD,
+        meta="amen +0.2Y"
     )
-    if start:
-        q = q.filter(YCoinTransaction.created_at >= start)
+    db.add(tx)
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        # 若是唯一鍵（user_id,event_type,context_docid）已存在但金額不同（理論上不會發生），則忽略
+        return False
 
-    rows = q.group_by(YCoinTransaction.user_id) \
-        .order_by(desc('ycoin')) \
-        .limit(limit).all()
-    return [{"user_id": r.user_id, "ycoin": int(r.ycoin)} for r in rows]
+
+def remove_amen_grant(db: Session, *, user_id: str, post_docid: str) -> bool:
+    """
+    取消 Amen：移除原本那筆 +20 分的交易，讓淨效應歸零。
+    回傳 True 表示本次有刪除；False 表示原本就沒有（無需動作）。
+    """
+    row = db.query(YCoinTransaction).filter(
+        YCoinTransaction.user_id == user_id,
+        YCoinTransaction.event_type == "amen",
+        YCoinTransaction.context_docid == post_docid,
+        YCoinTransaction.amount == AMEN_REWARD
+    ).first()
+    if not row:
+        return False
+    db.delete(row)
+    db.commit()
+    return True
+
+
+def get_balance(db: Session, user_id: str) -> float:
+    # 以「分」加總後轉為 Y 幣
+    total_cents = db.query(func.coalesce(func.sum(YCoinTransaction.amount), 0)) \
+                      .filter(YCoinTransaction.user_id == user_id).scalar() or 0
+    return round(float(total_cents) / CENT_PER_Y, 2)

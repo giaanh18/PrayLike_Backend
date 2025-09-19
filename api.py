@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, literal
 from sqlalchemy.exc import IntegrityError
-from ycoin.ycoin_service import safe_award_for_postlike
+from ycoin.ycoin_service import safe_award_for_postlike, ensure_amen_granted, remove_amen_grant
 from database import get_db
 from models import Post, PostAmen
 from pydantic import BaseModel
@@ -242,6 +242,11 @@ def amen_post(docid: str, payload: AmenAction, db: Session = Depends(get_db)):
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
+        try:
+            remove_amen_grant(db, user_id=payload.userid, post_docid=docid)
+        except Exception:
+            # 不讓 Y 幣錯誤影響主流程
+            pass
 
         amened = False
         message = "已收回 Amen"
@@ -266,6 +271,11 @@ def amen_post(docid: str, payload: AmenAction, db: Session = Depends(get_db)):
             raise HTTPException(status_code=500, detail=f"Amen 失敗: {str(exc)}")
         else:
             amened = True
+        try:
+            ensure_amen_granted(db, user_id=payload.userid, post_docid=docid)
+        except Exception:
+            # 不讓 Y 幣錯誤影響主流程
+            pass
 
         message = "Amen 成功" if amened else "已收回 Amen"
 
