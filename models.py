@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Text, DateTime, String
+from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint
 from database import Base
 from datetime import datetime
 from pytz import timezone, UTC
@@ -20,6 +20,7 @@ class Post(Base):
     parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
     event = Column(String, nullable=False)    # "post" 或 "comment"
     category = Column(String(50), nullable=True)  # 新增 category 欄位
+
     def to_dict(self):
         return {
             "sn": self.sn,  # 新增 sn
@@ -28,8 +29,30 @@ class Post(Base):
             "content": self.content,
             "datetime": self.datetime.strftime('%Y-%m-%d %H:%M:%S') if self.datetime else None,
             "uuid": self.uuid,
-            "parent_docid":self.parent_docid,
-            "event":self.event,
+            "parent_docid": self.parent_docid,
+            "event": self.event,
             "timezone": "Asia/Taipei",
-            "category": self.category
+            "category": self.category,
+            "amen_count": getattr(self, "amen_count", 0),
+            "amened": getattr(self, "amened", False),
+            "witnessed": getattr(self, "witnessed", False)
+        }
+
+class PostAmen(Base):
+    __tablename__ = "post_amen"
+    __table_args__ = (
+        UniqueConstraint("post_docid", "userid", name="uq_post_amen_post_user"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    post_docid = Column(String(255), ForeignKey("create_post.docid"), nullable=False, index=True)
+    userid = Column(String(100), nullable=False, index=True)
+    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "post_docid": self.post_docid,
+            "userid": self.userid,
+            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None
         }

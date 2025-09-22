@@ -19,8 +19,8 @@ class YCoinTransaction(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(String(100), nullable=False, index=True)
-    amount = Column(Integer, nullable=False, default=1)  # 目前都是 +1，可支援調整/回收
-    event_type = Column(String(20), nullable=False)  # 'post' | 'comment' | 'witness'
+    amount = Column(Integer, nullable=False, default=100)  # amount 以「分（centY）」為單位存放整數：1Y == 100，0.2Y == 20
+    event_type = Column(String(20), nullable=False)  # 'post' | 'comment' | 'witness' | 'amen'
     source_docid = Column(String(255), nullable=True)  # 直接觸發的 docid（貼文/留言/見證）
     context_docid = Column(String(255), nullable=True)  # 場景 docid（留言放被留言的貼文 docid）
     created_at = Column(DateTime, default=taipei_now, nullable=False)

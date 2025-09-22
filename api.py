@@ -1,8 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from ycoin.ycoin_service import safe_award_for_postlike
+from sqlalchemy import func, literal
+from sqlalchemy.exc import IntegrityError
+from ycoin.ycoin_service import safe_award_for_postlike, ensure_amen_granted, remove_amen_grant
 from database import get_db
-from models import Post
+from models import Post, PostAmen
 from pydantic import BaseModel
 from typing import List, Literal, Optional
 import math
@@ -30,6 +32,10 @@ class WitnessCreate(BaseModel):
     parent_docid: str
 
 
+class AmenAction(BaseModel):
+    userid: str
+
+
 class PostItem(BaseModel):
     sn: int
     docid: Optional[str]
@@ -41,6 +47,9 @@ class PostItem(BaseModel):
     event: str
     timezone: Optional[str]
     category: Optional[str]
+    amen_count: int = 0
+    amened: bool = False
+    witnessed: bool = False
 
 
 class CreatePostResponse(BaseModel):
@@ -203,6 +212,88 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"留言失敗: {str(e)}")
 
 
+@router.post(
+    "/posts/{docid}/amen",
+    summary="Amen 或收回 Amen",
+    response_description="成功返回 Amen 結果"
+)
+def amen_post(docid: str, payload: AmenAction, db: Session = Depends(get_db)):
+    """對指定貼文進行 Amen，若已 Amen 則改為收回"""
+    docid = docid.strip() if docid else docid
+    if not docid:
+        raise HTTPException(status_code=400, detail="docid 不可為空")
+
+    target_post = db.query(Post).filter(
+        Post.docid == docid,
+        Post.event.in_(["post", "witness"])
+    ).first()
+
+    if not target_post:
+        raise HTTPException(status_code=404, detail=f"找不到 docid {docid} 的貼文")
+
+    # 嘗試先刪除既有 Amen，若有則視為收回操作
+    deleted = db.query(PostAmen).filter(
+        PostAmen.post_docid == docid,
+        PostAmen.userid == payload.userid
+    ).delete(synchronize_session=False)
+
+    if deleted:
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
+        try:
+            remove_amen_grant(db, user_id=payload.userid, post_docid=docid)
+        except Exception:
+            # 不讓 Y 幣錯誤影響主流程
+            pass
+
+        amened = False
+        message = "已收回 Amen"
+    else:
+        amen = PostAmen(post_docid=docid, userid=payload.userid)
+        try:
+            db.add(amen)
+            db.commit()
+            db.refresh(amen)
+        except IntegrityError:
+            db.rollback()
+            # 競爭情況下再確認是否已存在 Amen
+            existing = db.query(PostAmen).filter(
+                PostAmen.post_docid == docid,
+                PostAmen.userid == payload.userid
+            ).first()
+            if not existing:
+                raise HTTPException(status_code=500, detail="Amen 建立失敗")
+            amened = True
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Amen 失敗: {str(exc)}")
+        else:
+            amened = True
+        try:
+            ensure_amen_granted(db, user_id=payload.userid, post_docid=docid)
+        except Exception:
+            # 不讓 Y 幣錯誤影響主流程
+            pass
+
+        message = "Amen 成功" if amened else "已收回 Amen"
+
+    amen_count = db.query(func.count(PostAmen.id)).filter(PostAmen.post_docid == docid).scalar() or 0
+
+    return {
+        "status": "success",
+        "data": {
+            "post_docid": docid,
+            "userid": payload.userid,
+            "amen_count": amen_count,
+            "amened": amened
+        },
+        "message": message
+    }
+
+
 @router.get(
     "/page",
     response_model=GetPostsResponse,
@@ -213,6 +304,7 @@ def get_posts(
         userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
         event: Optional[str] = Query(None, description="事件類型"),
         category: Optional[str] = Query(None, description="貼文分類"),  # 新增分類參數
+        viewer_userid: Optional[str] = Query(None, description="查看貼文的使用者，用於判斷是否已 Amen"),
         page: int = Query(1, ge=1, description="頁碼"),
         limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
         db: Session = Depends(get_db)
@@ -235,13 +327,59 @@ def get_posts(
         if category is not None:
             base_query = base_query.filter(Post.category == category)
 
+        amen_count_subq = db.query(
+            PostAmen.post_docid.label("post_docid"),
+            func.count(PostAmen.id).label("amen_count")
+        ).group_by(PostAmen.post_docid).subquery()
+
+        viewer_amen_subq = None
+        viewer_witness_subq = None
+        if viewer_userid:
+            viewer_amen_subq = db.query(
+                PostAmen.post_docid.label("post_docid"),
+                func.count(PostAmen.id).label("amened")
+            ).filter(PostAmen.userid == viewer_userid).group_by(PostAmen.post_docid).subquery()
+            viewer_witness_subq = db.query(
+                Post.parent_docid.label("parent_docid"),
+                func.count(Post.sn).label("witnessed")
+            ).filter(
+                Post.event == "witness",
+                Post.userid == viewer_userid
+            ).group_by(Post.parent_docid).subquery()
+
+        enriched_query = base_query
+        enriched_query = enriched_query.outerjoin(
+            amen_count_subq, Post.docid == amen_count_subq.c.post_docid
+        ).add_columns(func.coalesce(amen_count_subq.c.amen_count, 0).label("amen_count"))
+
+        if viewer_amen_subq is not None:
+            enriched_query = enriched_query.outerjoin(
+                viewer_amen_subq, Post.docid == viewer_amen_subq.c.post_docid
+            ).add_columns(func.coalesce(viewer_amen_subq.c.amened, 0).label("amened"))
+        else:
+            enriched_query = enriched_query.add_columns(literal(False).label("amened"))
+
+        if viewer_witness_subq is not None:
+            enriched_query = enriched_query.outerjoin(
+                viewer_witness_subq, Post.docid == viewer_witness_subq.c.parent_docid
+            ).add_columns(func.coalesce(viewer_witness_subq.c.witnessed, 0).label("witnessed"))
+        else:
+            enriched_query = enriched_query.add_columns(literal(False).label("witnessed"))
+
         # 計算總數和分頁
         total_items = base_query.count()
         total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
         offset = (page - 1) * limit
 
         # 查詢分頁資料（按時間降序排列）
-        posts = base_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
+        results = enriched_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
+        posts = []
+        for post, amen_count, amened_value, witnessed_value in results:
+            post_dict = post.to_dict()
+            post_dict["amen_count"] = amen_count or 0
+            post_dict["amened"] = bool(amened_value)
+            post_dict["witnessed"] = bool(witnessed_value)
+            posts.append(post_dict)
 
         filter_description = []
         if event:
@@ -254,7 +392,7 @@ def get_posts(
         return {
             "status": "success",
             "data": {
-                "posts": [post.to_dict() for post in posts],
+                "posts": posts,
                 "pageinfo": {
                     "current_page": page,
                     "total_pages": total_pages,

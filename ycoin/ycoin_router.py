@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 from database import get_db
-from ycoin.ycoin_service import get_balance, list_transactions, leaderboard
+from ycoin.ycoin_service import get_balance, list_transactions
 from ycoin.ycoin_models import YCoinTransaction
 
 router = APIRouter(prefix="/api/ycoin", tags=["ycoin"])
@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/ycoin", tags=["ycoin"])
 
 class BalanceResponse(BaseModel):
     user_id: str
-    balance: int
+    balance: float
 
 
 @router.get("/balance", response_model=BalanceResponse)
