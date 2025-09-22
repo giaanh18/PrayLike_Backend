@@ -4,3 +4,5 @@ __pycache__
 file_tree.py
 tree.txt
 .vscode
+posts.db
+*.db

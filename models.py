@@ -34,7 +34,8 @@ class Post(Base):
             "timezone": "Asia/Taipei",
             "category": self.category,
             "amen_count": getattr(self, "amen_count", 0),
-            "amened": getattr(self, "amened", False)
+            "amened": getattr(self, "amened", False),
+            "witnessed": getattr(self, "witnessed", False)
         }
 
 class PostAmen(Base):
@@ -55,4 +56,3 @@ class PostAmen(Base):
             "userid": self.userid,
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None
         }
-

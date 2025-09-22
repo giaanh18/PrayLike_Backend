@@ -49,6 +49,7 @@ class PostItem(BaseModel):
     category: Optional[str]
     amen_count: int = 0
     amened: bool = False
+    witnessed: bool = False
 
 
 class CreatePostResponse(BaseModel):
@@ -332,11 +333,19 @@ def get_posts(
         ).group_by(PostAmen.post_docid).subquery()
 
         viewer_amen_subq = None
+        viewer_witness_subq = None
         if viewer_userid:
             viewer_amen_subq = db.query(
                 PostAmen.post_docid.label("post_docid"),
                 func.count(PostAmen.id).label("amened")
             ).filter(PostAmen.userid == viewer_userid).group_by(PostAmen.post_docid).subquery()
+            viewer_witness_subq = db.query(
+                Post.parent_docid.label("parent_docid"),
+                func.count(Post.sn).label("witnessed")
+            ).filter(
+                Post.event == "witness",
+                Post.userid == viewer_userid
+            ).group_by(Post.parent_docid).subquery()
 
         enriched_query = base_query
         enriched_query = enriched_query.outerjoin(
@@ -350,6 +359,13 @@ def get_posts(
         else:
             enriched_query = enriched_query.add_columns(literal(False).label("amened"))
 
+        if viewer_witness_subq is not None:
+            enriched_query = enriched_query.outerjoin(
+                viewer_witness_subq, Post.docid == viewer_witness_subq.c.parent_docid
+            ).add_columns(func.coalesce(viewer_witness_subq.c.witnessed, 0).label("witnessed"))
+        else:
+            enriched_query = enriched_query.add_columns(literal(False).label("witnessed"))
+
         # 計算總數和分頁
         total_items = base_query.count()
         total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
@@ -358,10 +374,11 @@ def get_posts(
         # 查詢分頁資料（按時間降序排列）
         results = enriched_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
         posts = []
-        for post, amen_count, amened_value in results:
+        for post, amen_count, amened_value, witnessed_value in results:
             post_dict = post.to_dict()
             post_dict["amen_count"] = amen_count or 0
             post_dict["amened"] = bool(amened_value)
+            post_dict["witnessed"] = bool(witnessed_value)
             posts.append(post_dict)
 
         filter_description = []
