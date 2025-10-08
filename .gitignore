@@ -6,3 +6,6 @@ tree.txt
 .vscode
 posts.db
 *.db
+/posts.db-shm
+/posts.db-wal
+/.env
