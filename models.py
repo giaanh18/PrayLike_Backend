@@ -21,6 +21,16 @@ class Post(Base):
     event = Column(String, nullable=False)    # "post" 或 "comment"
     category = Column(String(50), nullable=True)  # 新增 category 欄位
 
+    def _resolved_event(self) -> str:
+        """Gracefully handle legacy rows missing the event value."""
+        if self.event:
+            return self.event
+        if self.parent_docid:
+            if self.docid:
+                return "witness"
+            return "comment"
+        return "post"
+
     def to_dict(self):
         return {
             "sn": self.sn,  # 新增 sn
@@ -30,7 +40,7 @@ class Post(Base):
             "datetime": self.datetime.strftime('%Y-%m-%d %H:%M:%S') if self.datetime else None,
             "uuid": self.uuid,
             "parent_docid": self.parent_docid,
-            "event": self.event,
+            "event": self._resolved_event(),
             "timezone": "Asia/Taipei",
             "category": self.category,
             "amen_count": getattr(self, "amen_count", 0),
