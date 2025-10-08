@@ -4,6 +4,7 @@ from api import router
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
 from ycoin.ycoin_router import router as ycoin_router
+from module.OTP_router import router as otp_router
 
 # 建立資料表
 create_tables()
@@ -23,6 +24,7 @@ app.add_middleware(
 # 包含 API 路由
 app.include_router(router)
 app.include_router(ycoin_router)
+app.include_router(otp_router)
 
 
 @app.get("/")

@@ -10,7 +10,7 @@ from typing import List, Literal, Optional
 import math
 import uuid
 
-router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", tags=["Posts"])
 
 
 class PostCreate(BaseModel):
