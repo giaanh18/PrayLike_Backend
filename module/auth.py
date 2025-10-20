@@ -634,6 +634,7 @@ async def oauth_callback(provider: str, request: Request):
             "profile": userinfo,
             "tokens": request.session.get("tokens"),
             "authenticated": True,
+            "app_token": access_token,
         }
     )
     set_access_cookie(resp, access_token)
@@ -658,7 +659,7 @@ async def refresh_token(request: Request):
         at, new_rt = verify_and_rotate_refresh(db, rt, subject_hint=subject_hint)
     finally:
         db.close()
-    resp = JSONResponse({"ok": True, "authenticated": True})
+    resp = JSONResponse({"ok": True, "authenticated": True, "app_token": at})
     set_access_cookie(resp, at)
     set_refresh_cookie(resp, new_rt)
     return resp
@@ -889,7 +890,7 @@ async def verify_otp(body: OTPVerifyBody):
         db.close()
 
     otp_logger.info("otp_verified", email=email)
-    resp = JSONResponse({"ok": True, "authenticated": True})
+    resp = JSONResponse({"ok": True, "authenticated": True, "app_token": access_token})
     set_access_cookie(resp, access_token)
     set_refresh_cookie(resp, refresh_token)
     return resp
