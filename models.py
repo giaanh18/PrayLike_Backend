@@ -6,8 +6,10 @@ from pytz import timezone, UTC
 # 建立台北時區
 TZ = timezone('Asia/Taipei')
 
+
 def get_taipei_time():
     return datetime.now(TZ).replace(tzinfo=None)
+
 
 class Post(Base):
     __tablename__ = "create_post"
@@ -18,7 +20,7 @@ class Post(Base):
     datetime = Column(DateTime, default=get_taipei_time)
     uuid = Column(String(255), nullable=True)
     parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
-    event = Column(String, nullable=False)    # "post" 或 "comment"
+    event = Column(String, nullable=False)  # "post" 或 "comment"
     category = Column(String(50), nullable=True)  # 新增 category 欄位
 
     def _resolved_event(self) -> str:
@@ -47,6 +49,7 @@ class Post(Base):
             "amened": getattr(self, "amened", False),
             "witnessed": getattr(self, "witnessed", False)
         }
+
 
 class PostAmen(Base):
     __tablename__ = "post_amen"
