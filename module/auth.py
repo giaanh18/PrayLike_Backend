@@ -48,8 +48,9 @@ APPLE_IDENTITY_ISSUER = "https://appleid.apple.com"
 DEFAULT_ID_TOKEN_LEEWAY_SECONDS = 300  # Apple 時鐘常有秒級誤差
 
 # -------- Route A (JWT + Refresh Token) settings --------
-ACCESS_TOKEN_MINUTES = int(os.getenv("ACCESS_TOKEN_MINUTES", "30"))  # 短效 access token
-REFRESH_TOKEN_DAYS = int(os.getenv("REFRESH_TOKEN_DAYS", "90"))      # 長效 refresh token
+ACCESS_TOKEN_MINUTES = int(os.getenv("ACCESS_TOKEN_MINUTES", "0"))  # 0 代表不設定 exp
+REFRESH_TOKEN_DAYS = int(os.getenv("REFRESH_TOKEN_DAYS", "0"))      # 0 代表不過期
+SESSION_PERSISTENT_DAYS = int(os.getenv("SESSION_PERSISTENT_DAYS", "3650"))
 COOKIE_ACCESS_NAME = os.getenv("COOKIE_ACCESS_NAME", "app_at")
 COOKIE_REFRESH_NAME = os.getenv("COOKIE_REFRESH_NAME", "app_rt")
 COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN")  # 可選，跨子網域時設定
@@ -75,11 +76,29 @@ def _cookie_common_kwargs():
         kwargs["domain"] = COOKIE_DOMAIN
     return kwargs
 
+
+def _persistent_max_age_seconds() -> Optional[int]:
+    if SESSION_PERSISTENT_DAYS <= 0:
+        return None
+    return SESSION_PERSISTENT_DAYS * 24 * 3600
+
+
+def _resolve_access_cookie_max_age() -> Optional[int]:
+    if ACCESS_TOKEN_MINUTES > 0:
+        return ACCESS_TOKEN_MINUTES * 60
+    return _persistent_max_age_seconds()
+
+
+def _resolve_refresh_cookie_max_age() -> Optional[int]:
+    if REFRESH_TOKEN_DAYS > 0:
+        return REFRESH_TOKEN_DAYS * 24 * 3600
+    return _persistent_max_age_seconds()
+
 def set_access_cookie(resp: JSONResponse, token: str):
     resp.set_cookie(
         key=COOKIE_ACCESS_NAME,
         value=token,
-        max_age=ACCESS_TOKEN_MINUTES * 60,
+        max_age=_resolve_access_cookie_max_age(),
         **_cookie_common_kwargs(),
     )
 
@@ -87,7 +106,7 @@ def set_refresh_cookie(resp: JSONResponse, token: str):
     resp.set_cookie(
         key=COOKIE_REFRESH_NAME,
         value=token,
-        max_age=REFRESH_TOKEN_DAYS * 24 * 3600,
+        max_age=_resolve_refresh_cookie_max_age(),
         **_cookie_common_kwargs(),
     )
 
@@ -302,20 +321,26 @@ def sign_access_jwt(sub: str, jti: Optional[str] = None) -> str:
         "sub": sub,
         "auth": "app",
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=ACCESS_TOKEN_MINUTES)).timestamp()),
         "jti": jti or uuid4().hex,
     }
+    if ACCESS_TOKEN_MINUTES > 0:
+        payload["exp"] = int((now + timedelta(minutes=ACCESS_TOKEN_MINUTES)).timestamp())
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 def _new_refresh_record(db: Session, subject: str) -> Tuple[str, RefreshToken]:
     raw = uuid4().hex + uuid4().hex  # 64 hex chars
     now = _now_utc()
+    expires_at = (
+        now + timedelta(days=REFRESH_TOKEN_DAYS)
+        if REFRESH_TOKEN_DAYS > 0
+        else datetime.max.replace(tzinfo=timezone.utc)
+    )
     rec = RefreshToken(
         subject=subject,
         jti=uuid4().hex,
         token_hash=_hash_refresh(raw),
         issued_at=now,
-        expires_at=now + timedelta(days=REFRESH_TOKEN_DAYS),
+        expires_at=expires_at,
         revoked=False,
     )
     db.add(rec)
@@ -333,7 +358,14 @@ def verify_and_rotate_refresh(db: Session, rt_raw: str, subject_hint: Optional[s
     h = _hash_refresh(rt_raw)
     rec: Optional[RefreshToken] = db.query(RefreshToken).filter_by(token_hash=h).one_or_none()
     now = _now_utc()
-    if not rec or rec.revoked or rec.expires_at < now:
+    if not rec or rec.revoked:
+        raise HTTPException(status_code=401, detail={"error": "invalid_refresh"})
+    expires_at = rec.expires_at
+    if not isinstance(expires_at, datetime):
+        raise HTTPException(status_code=401, detail={"error": "invalid_refresh"})
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < now:
         raise HTTPException(status_code=401, detail={"error": "invalid_refresh"})
     if subject_hint and rec.subject != subject_hint:
         # 釣魚防護：subject 不一致時拒絕
