@@ -94,6 +94,21 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
   curl 'http://localhost:8080/api/page?page=1&limit=10&event=post'
   ```
 
+## Auth 相關端點
+- 支派列表（需登入）：
+  ```bash
+  curl -X GET http://localhost:8080/auth/profile/tribes \
+    -H 'Cookie: app_at=<access-token>'
+  ```
+- 設定支派（僅限一次）：
+  ```bash
+  curl -X POST http://localhost:8080/auth/profile/tribe \
+    -H 'Content-Type: application/json' \
+    -H 'Cookie: app_at=<access-token>' \
+    -d '{"tribe": 4}'
+  ```
+  編號說明：1=流便、2=西緬、3=利未、4=猶大、5=但、6=拿弗他利、7=迦得、8=亞設、9=以薩迦、10=西布倫、11=約瑟、12=便雅憫。
+
 ## 測試指南
 - 測試檔放在 `tests/` 目錄，命名建議與模組對應（例如 `tests/test_api_posts.py`）。
 - 建議使用 FastAPI `TestClient` 搭配記憶體 SQLite (`sqlite:///:memory:`)，避免污染本機 `posts.db`。
