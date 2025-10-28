@@ -69,3 +69,26 @@ class PostAmen(Base):
             "userid": self.userid,
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None
         }
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profile"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String(320), nullable=False, unique=True, index=True)
+    name = Column(String(120), nullable=False)
+    user_id = Column(String(120), nullable=False, unique=True, index=True)
+    tribe = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+    updated_at = Column(DateTime, default=get_taipei_time, onupdate=get_taipei_time, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "email": self.email,
+            "name": self.name.strip() if self.name else None,
+            "user_id": self.user_id.strip() if self.user_id else None,
+            "tribe": int(self.tribe) if self.tribe is not None else None,
+            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
+            "updated_at": self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
+        }
