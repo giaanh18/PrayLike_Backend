@@ -1,3 +1,5 @@
+import os
+
 from fastapi import FastAPI
 from database import create_tables
 from api import router
