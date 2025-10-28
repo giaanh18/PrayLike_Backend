@@ -27,6 +27,24 @@ def create_tables():
     # Ensure legacy databases pick up new nullable columns without manual migrations.
     with engine.connect() as connection:
         inspector = inspect(connection)
-        columns = {column['name'] for column in inspector.get_columns('create_post')}
-        if 'category' not in columns:
-            connection.execute(text("ALTER TABLE create_post ADD COLUMN category VARCHAR(100)"))
+        post_columns = {column['name']
+                        for column in inspector.get_columns('create_post')}
+        if 'category' not in post_columns:
+            connection.execute(
+                text("ALTER TABLE create_post ADD COLUMN category VARCHAR(100)"))
+        table_names = inspector.get_table_names()
+        if 'user_profile' in table_names:
+            profile_columns = {column['name']
+                               for column in inspector.get_columns('user_profile')}
+            if 'tribe' not in profile_columns:
+                connection.execute(
+                    text("ALTER TABLE user_profile ADD COLUMN tribe INTEGER"))
+            indexes = inspector.get_indexes('user_profile')
+            has_unique_user_id = any(
+                index.get('unique') and index.get(
+                    'column_names') == ['user_id']
+                for index in indexes
+            )
+            if not has_unique_user_id:
+                connection.execute(
+                    text("CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profile_user_id ON user_profile (user_id)"))
