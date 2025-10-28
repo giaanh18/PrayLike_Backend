@@ -8,6 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from ycoin.ycoin_router import router as ycoin_router
 from module.auth import register_auth
 
+# 允許的前端來源（逗號分隔），避免使用 * 搭配 credentials
+allowed_origins = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "https://pray.yalinelena.church",
+).split(",")
+allowed_origins = [origin.strip() for origin in allowed_origins if origin.strip()]
+
 # 建立資料表
 create_tables()
 app = FastAPI(
