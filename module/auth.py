@@ -11,21 +11,22 @@ from email.message import EmailMessage
 from sqlalchemy import Column, Integer, String, DateTime, Boolean, Index
 from sqlalchemy.orm import Session
 from uuid import uuid4
-from typing import Callable, Dict, Optional, Tuple
-from urllib.parse import urlencode, urljoin
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlencode, urljoin, urlparse
 
 import aiosmtplib
 import jwt
 import requests
 import structlog
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from jwt import PyJWKClient
 from jwt.exceptions import ImmatureSignatureError
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, validator
 from redis import Redis
 from starlette.middleware.sessions import SessionMiddleware
 from database import Base, SessionLocal, engine
+from models import UserProfile
 
 try:
     from dotenv import load_dotenv  # type: ignore
@@ -57,6 +58,74 @@ COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN")  # 可選，跨子網域時設定
 REFRESH_PEPPER = os.getenv("REFRESH_PEPPER", "dev-refresh-pepper").encode("utf-8")
 
 _jwk_client: PyJWKClient = PyJWKClient(APPLE_KEYS_URL)
+
+
+def _normalize_email(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    candidate = value.strip().lower()
+    return candidate or None
+
+
+def _email_from_user_payload(user_payload: Any) -> Optional[str]:
+    if isinstance(user_payload, dict):
+        email_val = user_payload.get("email")
+        if isinstance(email_val, str):
+            return _normalize_email(email_val)
+    return None
+
+
+def _normalize_user_id(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    candidate = value.strip()
+    return candidate or None
+
+
+def _is_user_id_taken(db: Session, user_id: Optional[str], exclude_email: Optional[str] = None) -> bool:
+    normalized_id = _normalize_user_id(user_id)
+    if not normalized_id:
+        return False
+    query = db.query(UserProfile).filter(UserProfile.user_id == normalized_id)
+    if exclude_email:
+        query = query.filter(UserProfile.email != exclude_email)
+    return query.first() is not None
+
+
+def _resolve_first_login(db: Session, email: Optional[str]) -> bool:
+    normalized = _normalize_email(email)
+    if not normalized:
+        return False
+    profile = db.query(UserProfile).filter(UserProfile.email == normalized).one_or_none()
+    if profile is None:
+        return True
+    if not _normalize_user_id(profile.user_id):
+        return True
+    if not profile.name or not profile.name.strip():
+        return True
+    return False
+
+
+def _load_profile(db: Session, email: Optional[str]) -> Optional[UserProfile]:
+    normalized = _normalize_email(email)
+    if not normalized:
+        return None
+    return db.query(UserProfile).filter(UserProfile.email == normalized).one_or_none()
+
+
+def _session_first_login(request: Request, user_payload: Any) -> bool:
+    cached = request.session.get("first_login")
+    if cached is not None:
+        return bool(cached)
+    email = _email_from_user_payload(user_payload)
+    if not email:
+        return False
+    db = SessionLocal()
+    try:
+        return _resolve_first_login(db, email)
+    finally:
+        db.close()
+
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
@@ -94,7 +163,7 @@ def _resolve_refresh_cookie_max_age() -> Optional[int]:
         return REFRESH_TOKEN_DAYS * 24 * 3600
     return _persistent_max_age_seconds()
 
-def set_access_cookie(resp: JSONResponse, token: str):
+def set_access_cookie(resp: Response, token: str):
     resp.set_cookie(
         key=COOKIE_ACCESS_NAME,
         value=token,
@@ -102,7 +171,7 @@ def set_access_cookie(resp: JSONResponse, token: str):
         **_cookie_common_kwargs(),
     )
 
-def set_refresh_cookie(resp: JSONResponse, token: str):
+def set_refresh_cookie(resp: Response, token: str):
     resp.set_cookie(
         key=COOKIE_REFRESH_NAME,
         value=token,
@@ -110,7 +179,7 @@ def set_refresh_cookie(resp: JSONResponse, token: str):
         **_cookie_common_kwargs(),
     )
 
-def clear_auth_cookies(resp: JSONResponse):
+def clear_auth_cookies(resp: Response):
     for k in (COOKIE_ACCESS_NAME, COOKIE_REFRESH_NAME):
         resp.delete_cookie(key=k, path="/", domain=COOKIE_DOMAIN)
 
@@ -474,6 +543,70 @@ def resolve_session_settings() -> dict:
 session_settings = resolve_session_settings()
 
 
+TRIBE_LABELS: Dict[int, str] = {
+    1: "流便支派",
+    2: "西緬支派",
+    3: "利未支派",
+    4: "猶大支派",
+    5: "但支派",
+    6: "拿弗他利支派",
+    7: "迦得支派",
+    8: "亞設支派",
+    9: "以薩迦支派",
+    10: "西布倫支派",
+    11: "約瑟支派",
+    12: "便雅憫支派",
+}
+
+
+TRIBE_OPTIONS: List[Dict[str, object]] = [
+    {"code": code, "label": label} for code, label in TRIBE_LABELS.items()
+]
+
+
+def _sanitize_redirect_target(target: Optional[str]) -> Optional[str]:
+    if not target:
+        return None
+    candidate = target.strip()
+    if not candidate:
+        return None
+    parsed = urlparse(candidate)
+    if parsed.scheme or parsed.netloc:
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"}:
+            return None
+        if not parsed.netloc:
+            return None
+        return candidate
+    if not candidate.startswith("/"):
+        candidate = "/" + candidate
+    return candidate
+
+
+REDIRECT_SESSION_KEY = "redirect_to"
+DEFAULT_REDIRECT_TARGET = _sanitize_redirect_target(
+    os.getenv("AUTH_SUCCESS_REDIRECT_URL")
+)
+if DEFAULT_REDIRECT_TARGET is None:
+    DEFAULT_REDIRECT_TARGET = "/"
+
+
+def _build_redirect_url(request: Request, target: str) -> str:
+    if target.startswith("http://") or target.startswith("https://"):
+        return target
+    base = (
+        external_base_url.rstrip("/") + "/" if external_base_url else str(request.base_url)
+    )
+    return urljoin(base, target.lstrip("/"))
+
+
+def _resolve_redirect_url(request: Request, target: Optional[str]) -> str:
+    sanitized = _sanitize_redirect_target(target)
+    if sanitized:
+        return _build_redirect_url(request, sanitized)
+    return _build_redirect_url(request, DEFAULT_REDIRECT_TARGET)
+
+
 def register_auth(app: FastAPI) -> None:
     """Attach session middleware (if missing) and include auth routes."""
     has_session_middleware = any(
@@ -502,16 +635,185 @@ async def providers():
 async def session_info(request: Request):
     user = request.session.get("user")
     if not user:
-        return {"authenticated": False}
+        return {"authenticated": False, "first_login": False}
+    first_login = _session_first_login(request, user)
+    stored_profile = None
+    if not first_login:
+        email = _email_from_user_payload(user)
+        if email:
+            db = SessionLocal()
+            try:
+                profile_obj = _load_profile(db, email)
+                if profile_obj:
+                    stored_profile = profile_obj.to_dict()
+            finally:
+                db.close()
     return {
         "authenticated": True,
         "provider": request.session.get("provider"),
         "profile": user,
+        "first_login": first_login,
+        "account": stored_profile,
+    }
+
+
+def _require_authenticated_email(request: Request) -> str:
+    user = request.session.get("user")
+    email = _email_from_user_payload(user)
+    if not email:
+        raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+    return email
+
+
+class ProfileUpsertBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    user_id: str = Field(..., min_length=1, max_length=120)
+
+
+class TribeSelectBody(BaseModel):
+    tribe: int = Field(..., ge=1, le=12, description="選擇的支派編號 (1-12)")
+
+    @validator("tribe")
+    def validate_tribe(cls, value: int) -> int:
+        if value not in TRIBE_LABELS:
+            raise ValueError("invalid_tribe")
+        return value
+
+
+class DeleteAccountBody(BaseModel):
+    confirm: bool = Field(
+        ...,
+        description="Set to true to delete the signed-in account and clear the session.",
+    )
+
+
+@auth_router.get("/profile")
+async def get_profile(request: Request):
+    email = _require_authenticated_email(request)
+    db = SessionLocal()
+    try:
+        profile_obj = _load_profile(db, email)
+        profile_data = profile_obj.to_dict() if profile_obj else None
+    finally:
+        db.close()
+    return {"ok": True, "profile": profile_data}
+
+
+@auth_router.get("/profile/tribes")
+async def list_tribes():
+    return {"ok": True, "tribes": TRIBE_OPTIONS}
+
+
+@auth_router.get("/profile/check-user-id")
+async def check_user_id(user_id: str = Query(..., min_length=1, max_length=120)):
+    candidate = _normalize_user_id(user_id)
+    if not candidate:
+        raise HTTPException(status_code=400, detail={"error": "invalid_user_id"})
+    db = SessionLocal()
+    try:
+        taken = _is_user_id_taken(db, candidate)
+    finally:
+        db.close()
+    return {"ok": True, "exists": taken}
+
+
+@auth_router.post("/profile")
+async def upsert_profile(body: ProfileUpsertBody, request: Request):
+    email = _require_authenticated_email(request)
+    name = body.name.strip()
+    user_id = _normalize_user_id(body.user_id)
+    if not name:
+        raise HTTPException(status_code=400, detail={"error": "invalid_name"})
+    if not user_id:
+        raise HTTPException(status_code=400, detail={"error": "invalid_user_id"})
+    db = SessionLocal()
+    try:
+        profile_obj = _load_profile(db, email)
+        if _is_user_id_taken(db, user_id, exclude_email=email if profile_obj else None):
+            raise HTTPException(status_code=409, detail={"error": "user_id_taken"})
+        if profile_obj is None:
+            profile_obj = UserProfile(email=email, name=name, user_id=user_id)
+            db.add(profile_obj)
+        else:
+            profile_obj.name = name
+            profile_obj.user_id = user_id
+            db.add(profile_obj)
+        db.commit()
+        db.refresh(profile_obj)
+        profile_data = profile_obj.to_dict()
+    finally:
+        db.close()
+    stored_user = request.session.get("user") or {}
+    if isinstance(stored_user, dict):
+        stored_user.setdefault("email", email)
+        stored_user["name"] = name
+        stored_user["user_id"] = user_id
+        request.session["user"] = stored_user
+    request.session["first_login"] = False
+    return {"ok": True, "profile": profile_data}
+
+
+@auth_router.post("/profile/tribe")
+async def select_tribe(body: TribeSelectBody, request: Request):
+    email = _require_authenticated_email(request)
+    db = SessionLocal()
+    try:
+        profile_obj = _load_profile(db, email)
+        if profile_obj is None:
+            raise HTTPException(status_code=404, detail={"error": "profile_not_found"})
+        if profile_obj.tribe:
+            raise HTTPException(status_code=409, detail={"error": "tribe_already_selected"})
+        profile_obj.tribe = body.tribe
+        db.add(profile_obj)
+        db.commit()
+        db.refresh(profile_obj)
+        profile_data = profile_obj.to_dict()
+    finally:
+        db.close()
+    stored_user = request.session.get("user") or {}
+    if isinstance(stored_user, dict):
+        stored_user.setdefault("email", email)
+        stored_user["tribe"] = body.tribe
+        request.session["user"] = stored_user
+    return {"ok": True, "profile": profile_data}
+
+
+@auth_router.delete("/account")
+async def delete_account(request: Request, body: DeleteAccountBody):
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400, detail={"error": "confirmation_required"}
+        )
+    email = _require_authenticated_email(request)
+    db = SessionLocal()
+    message = "Account already removed."
+    deleted = False
+    try:
+        profile_obj = _load_profile(db, email)
+        if profile_obj is not None:
+            db.delete(profile_obj)
+            db.commit()
+            deleted = True
+            message = "Account deleted and session cleared."
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail={"error": "delete_failed", "message": str(exc)}
+        )
+    finally:
+        db.close()
+    request.session.clear()
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "message": message,
     }
 
 
 @auth_router.get("/{provider}/login")
-async def start_login(provider: str, request: Request):
+async def start_login(
+    provider: str, request: Request, redirect_to: Optional[str] = None
+):
     provider_cfg = registry.get(provider)
     if provider_cfg is None:
         raise HTTPException(
@@ -525,6 +827,12 @@ async def start_login(provider: str, request: Request):
                 "missing_env": provider_cfg.missing_env(),
             },
         )
+
+    redirect_target = _sanitize_redirect_target(redirect_to)
+    if redirect_target:
+        request.session[REDIRECT_SESSION_KEY] = redirect_target
+    else:
+        request.session.pop(REDIRECT_SESSION_KEY, None)
 
     state = secrets.token_urlsafe(16)
     request.session["oauth_state"] = state
@@ -582,6 +890,7 @@ async def oauth_callback(provider: str, request: Request):
     oauth_logger.info(
         "Handling OAuth callback", extra={"provider": provider, "has_code": True}
     )
+    first_login = False
     try:
         tokens = provider_cfg.exchange_code_for_tokens(code, redirect_uri)
         if raw_user_payload:
@@ -598,6 +907,10 @@ async def oauth_callback(provider: str, request: Request):
         db = SessionLocal()
         try:
             access_token, refresh_token = mint_token_pair(db, str(subject))
+            login_email = _email_from_user_payload(userinfo)
+            if login_email is None and isinstance(subject, str):
+                login_email = _normalize_email(subject)
+            first_login = _resolve_first_login(db, login_email)
         finally:
             db.close()
     except requests.HTTPError as http_error:
@@ -628,17 +941,12 @@ async def oauth_callback(provider: str, request: Request):
         "OAuth success",
         extra={"provider": provider, "user_keys": list(userinfo.keys())},
     )
-    resp = JSONResponse(
-        {
-            "provider": provider,
-            "profile": userinfo,
-            "tokens": request.session.get("tokens"),
-            "authenticated": True,
-            "app_token": access_token,
-        }
-    )
+    redirect_target = request.session.pop(REDIRECT_SESSION_KEY, None)
+    redirect_url = _resolve_redirect_url(request, redirect_target)
+    resp = RedirectResponse(redirect_url, status_code=303)
     set_access_cookie(resp, access_token)
     set_refresh_cookie(resp, refresh_token)
+    request.session["first_login"] = first_login
     return resp
 
 
@@ -858,7 +1166,7 @@ async def request_otp(body: OTPRequestBody):
 
 
 @auth_router.post("/otp/verify")
-async def verify_otp(body: OTPVerifyBody):
+async def verify_otp(body: OTPVerifyBody, request: Request):
     email = body.email.strip().lower()
     code = body.code.strip()
     h = email_key(email)
@@ -884,15 +1192,27 @@ async def verify_otp(body: OTPVerifyBody):
 
     # Route A：發 access/refresh token 並設 HttpOnly Cookie
     db = SessionLocal()
+    first_login = False
     try:
         access_token, refresh_token = mint_token_pair(db, email)
+        first_login = _resolve_first_login(db, email)
     finally:
         db.close()
 
     otp_logger.info("otp_verified", email=email)
-    resp = JSONResponse({"ok": True, "authenticated": True, "app_token": access_token})
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "authenticated": True,
+            "app_token": access_token,
+            "first_login": first_login,
+        }
+    )
     set_access_cookie(resp, access_token)
     set_refresh_cookie(resp, refresh_token)
+    request.session["user"] = {"email": email}
+    request.session["provider"] = request.session.get("provider") or "otp"
+    request.session["first_login"] = first_login
     return resp
 
 
