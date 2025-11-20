@@ -544,18 +544,18 @@ session_settings = resolve_session_settings()
 
 
 TRIBE_LABELS: Dict[int, str] = {
-    1: "流便支派",
-    2: "西緬支派",
-    3: "利未支派",
-    4: "猶大支派",
-    5: "但支派",
-    6: "拿弗他利支派",
-    7: "迦得支派",
-    8: "亞設支派",
-    9: "以薩迦支派",
-    10: "西布倫支派",
-    11: "約瑟支派",
-    12: "便雅憫支派",
+    1: "Judah",
+    2: "Reuben",
+    3: "Gad",
+    4: "Asher",
+    5: "Naphtali",
+    6: "Manasseh",
+    7: "Simeon",
+    8: "Levi",
+    9: "Issachar",
+    10: "Zebulun",
+    11: "Joseph",
+    12: "Benjamin)",
 }
 
 

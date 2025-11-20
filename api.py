@@ -1,23 +1,70 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
-from sqlalchemy import func, literal
+from sqlalchemy import func, literal, and_, or_, exists
 from sqlalchemy.exc import IntegrityError
 from ycoin.ycoin_service import safe_award_for_postlike, ensure_amen_granted, remove_amen_grant
 from database import get_db
-from models import Post, PostAmen
+from models import Post, PostAmen, UserProfile, UserFriend
+from module.auth import get_current_subject
 from pydantic import BaseModel
 from typing import List, Literal, Optional
+from enum import Enum
 import math
 import uuid
 
 router = APIRouter(prefix="/api", tags=["Posts"])
 
 
+class Category(str, Enum):
+    PERSONAL_FAMILY = "Personal & Family"
+    CHURCH_MINISTRY = "Church & Ministry"
+    KINGDOM_PRAYER = "Kingdom Prayer"
+    TRIBE_PRAYER = "Tribe Prayer"
+
+
+class Privacy(str, Enum):
+    PUBLIC = "public"
+    FAMILY = "family"
+    TRIBE = "tribe"
+    INDIVIDUAL = "individual"
+
+
+class UserProfileResult(BaseModel):
+    user_id: str
+    name: str
+    email: Optional[str]
+    tribe: Optional[int]
+
+
+class UserProfileSearchResponse(BaseModel):
+    status: Literal["success"]
+    data: UserProfileResult
+    message: str
+
+
+class AddFriendRequest(BaseModel):
+    requester_user_id: str
+    target_user_id: str
+
+
+class FriendPair(BaseModel):
+    user_id: str
+    friend_user_id: str
+
+
+class AddFriendResponse(BaseModel):
+    status: Literal["success"]
+    data: FriendPair
+    message: str
+
+
 class PostCreate(BaseModel):
     userid: str
     content: str
+    title: Optional[str] = None
     uuid: Optional[str] = None
-    category: Optional[str] = None
+    category: Category
+    privacy: Privacy = Privacy.PUBLIC
 
 
 class CommentCreate(BaseModel):
@@ -41,12 +88,14 @@ class PostItem(BaseModel):
     docid: Optional[str]
     userid: str
     content: str
+    title: Optional[str]
     datetime: Optional[str]
     uuid: Optional[str]
     parent_docid: Optional[str]
     event: str
     timezone: Optional[str]
-    category: Optional[str]
+    category: Optional[Category]
+    privacy: Privacy
     amen_count: int = 0
     amened: bool = False
     witnessed: bool = False
@@ -75,6 +124,24 @@ class CreateCommentResponse(BaseModel):
     message: str
 
 
+class WitnessTargetSummary(BaseModel):
+    sn: int
+    docid: Optional[str]
+    content: str
+    category: Optional[Category]
+
+
+class WitnessResponseData(BaseModel):
+    witness: PostItem
+    target_post: WitnessTargetSummary
+
+
+class CreateWitnessResponse(BaseModel):
+    status: Literal["success"]
+    data: WitnessResponseData
+    message: str
+
+
 class PageInfo(BaseModel):
     current_page: int
     total_pages: int
@@ -87,7 +154,8 @@ class PageInfo(BaseModel):
 class PostFilterDescription(BaseModel):
     userid: Optional[str]
     event: Optional[str]
-    category: Optional[str]
+    category: Optional[Category]
+    privacy: Optional[Privacy]
     description: str
 
 
@@ -103,6 +171,102 @@ class GetPostsResponse(BaseModel):
     message: str
 
 
+class WitnessListEntry(PostItem):
+    original_post: Optional[PostItem] = None
+
+
+class WitnessListData(BaseModel):
+    witnesses: List[WitnessListEntry]
+    pageinfo: PageInfo
+
+
+class GetWitnessListResponse(BaseModel):
+    status: Literal["success"]
+    data: WitnessListData
+    message: str
+
+
+@router.get(
+    "/users/search",
+    response_model=UserProfileSearchResponse,
+    summary="透過 user_id 查詢使用者",
+    response_description="找到使用者回傳基本資料"
+)
+def search_user_by_id(user_id: str = Query(..., description="要查詢的 user_id"), db: Session = Depends(get_db)):
+    """依 user_id 查詢使用者資料"""
+    lookup_id = user_id.strip()
+    if not lookup_id:
+        raise HTTPException(status_code=400, detail="user_id 不可為空")
+
+    profile = db.query(UserProfile).filter(UserProfile.user_id == lookup_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail=f"找不到 user_id {lookup_id} 的使用者")
+
+    return {
+        "status": "success",
+        "data": {
+            "user_id": profile.user_id,
+            "name": profile.name,
+            "email": profile.email,
+            "tribe": profile.tribe
+        },
+        "message": f"找到使用者 {lookup_id}"
+    }
+
+
+@router.post(
+    "/friends",
+    response_model=AddFriendResponse,
+    summary="加家人(好友)",
+    response_description="成功建立好友關係"
+)
+def add_friend(payload: AddFriendRequest, db: Session = Depends(get_db)):
+    """建立互為家人/好友的關係"""
+    requester = payload.requester_user_id.strip()
+    target = payload.target_user_id.strip()
+
+    if not requester or not target:
+        raise HTTPException(status_code=400, detail="requester_user_id 和 target_user_id 皆不可為空")
+    if requester == target:
+        raise HTTPException(status_code=400, detail="不能將自己加入家人")
+
+    profiles = db.query(UserProfile).filter(UserProfile.user_id.in_([requester, target])).all()
+    found_ids = {profile.user_id for profile in profiles}
+    missing = [uid for uid in [requester, target] if uid not in found_ids]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"找不到 user_id: {', '.join(missing)}")
+
+    user_a, user_b = sorted([requester, target])
+    existing = db.query(UserFriend).filter(
+        UserFriend.user_id == user_a,
+        UserFriend.friend_user_id == user_b
+    ).first()
+
+    if existing:
+        message = "已經是好友"
+        pair_data = existing.to_dict()
+    else:
+        friend = UserFriend(user_id=user_a, friend_user_id=user_b)
+        try:
+            db.add(friend)
+            db.commit()
+            db.refresh(friend)
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"建立好友關係失敗: {str(exc)}")
+        pair_data = friend.to_dict()
+        message = "成功加為家人/好友"
+
+    return {
+        "status": "success",
+        "data": {
+            "user_id": pair_data["user_id"],
+            "friend_user_id": pair_data["friend_user_id"]
+        },
+        "message": message
+    }
+
+
 @router.post(
     "/posts",
     response_model=CreatePostResponse,
@@ -115,20 +279,15 @@ def create_post(post: PostCreate, db: Session = Depends(get_db)):
         # 手動生成 docid
         generated_docid = str(uuid.uuid4())
 
-        valid_categories = ["Personal & Family", "Church & Ministry", "Kingdom Prayer", "Tribe Prayer", None]
-        if post.category not in valid_categories:
-            raise HTTPException(
-                status_code=400,
-                detail=f"無效的分類: {post.category}。有效分類為: {', '.join([c for c in valid_categories if c])}"
-            )
-
         db_post = Post(
             docid=generated_docid,  # 手動設定 docid
             userid=post.userid,
             content=post.content,
+            title=post.title,
             uuid=post.uuid,  # 可選的 uuid，可能是 None
-            category=post.category,
-            event="post"
+            category=post.category.value,
+            privacy=post.privacy.value,
+            event="post",
         )
         db.add(db_post)
         db.commit()
@@ -182,6 +341,8 @@ def create_comment(comment: CommentCreate, db: Session = Depends(get_db)):
             userid=comment.userid,
             content=comment.content,
             parent_docid=target_post.docid,  # 指向原貼文的 docid
+            category=target_post.category,
+            privacy=target_post.privacy,
             event="comment"  # 設定為 "comment" 事件
         )
 
@@ -303,17 +464,49 @@ def amen_post(docid: str, payload: AmenAction, db: Session = Depends(get_db)):
 def get_posts(
         userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
         event: Optional[str] = Query(None, description="事件類型"),
-        category: Optional[str] = Query(None, description="貼文分類"),  # 新增分類參數
-        viewer_userid: Optional[str] = Query(None, description="查看貼文的使用者，用於判斷是否已 Amen"),
+        category: Optional[Category] = Query(None, description="貼文分類"),  # 新增分類參數
+        viewer_userid: Optional[str] = Query(None, description="查看貼文的使用者，用於判斷是否已 Amen，若未提供將嘗試從 session/token 取得"),
+        privacy: Optional[Privacy] = Query(None, description="隱私權設定"),
         page: int = Query(1, ge=1, description="頁碼"),
         limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
+        request: Request = None,
         db: Session = Depends(get_db)
 ):
     """
     分頁API，支援根據事件類型和分類篩選
     """
     try:
-        base_query = db.query(Post)
+        resolved_viewer_id = viewer_userid
+        session_user = request.session.get("user") if request and hasattr(request, "session") else None
+        if not resolved_viewer_id and isinstance(session_user, dict):
+            session_uid = session_user.get("user_id")
+            if session_uid:
+                resolved_viewer_id = session_uid
+
+        if not resolved_viewer_id:
+            try:
+                subject = get_current_subject(request)
+            except HTTPException:
+                subject = None
+            if subject:
+                profile = db.query(UserProfile).filter(UserProfile.email == subject).one_or_none()
+                if profile and profile.user_id:
+                    resolved_viewer_id = profile.user_id
+
+        viewer_tribe = None
+        if resolved_viewer_id:
+            viewer_tribe = db.query(UserProfile.tribe).filter(
+                UserProfile.user_id == resolved_viewer_id
+            ).scalar()
+
+        author_profile_subq = db.query(
+            UserProfile.user_id.label("user_id"),
+            UserProfile.tribe.label("tribe")
+        ).subquery()
+
+        base_query = db.query(Post).outerjoin(
+            author_profile_subq, Post.userid == author_profile_subq.c.user_id
+        )
 
         # 如果指定用戶ID，則過濾特定用戶
         if userid is not None:
@@ -325,7 +518,44 @@ def get_posts(
 
         # 如果指定分類，則過濾分類
         if category is not None:
-            base_query = base_query.filter(Post.category == category)
+            base_query = base_query.filter(Post.category == category.value)
+
+        if privacy:
+            base_query = base_query.filter(Post.privacy == privacy.value)
+
+        if resolved_viewer_id:
+            visibility_conditions = [
+                Post.privacy == Privacy.PUBLIC.value,
+                Post.userid == resolved_viewer_id
+            ]
+            friend_exists_clause = exists().where(
+                or_(
+                    and_(
+                        UserFriend.user_id == resolved_viewer_id,
+                        UserFriend.friend_user_id == Post.userid
+                    ),
+                    and_(
+                        UserFriend.user_id == Post.userid,
+                        UserFriend.friend_user_id == resolved_viewer_id
+                    )
+                )
+            )
+            if viewer_tribe is not None:
+                visibility_conditions.append(
+                    and_(
+                        Post.privacy == Privacy.TRIBE.value,
+                        author_profile_subq.c.tribe == viewer_tribe
+                    )
+                )
+            visibility_conditions.append(
+                and_(
+                    Post.privacy == Privacy.FAMILY.value,
+                    friend_exists_clause
+                )
+            )
+            base_query = base_query.filter(or_(*visibility_conditions))
+        else:
+            base_query = base_query.filter(Post.privacy == Privacy.PUBLIC.value)
 
         amen_count_subq = db.query(
             PostAmen.post_docid.label("post_docid"),
@@ -385,7 +615,9 @@ def get_posts(
         if event:
             filter_description.append(f"{event}")
         if category:
-            filter_description.append(f"{category}分類")
+            filter_description.append(f"{category.value}分類")
+        if privacy:
+            filter_description.append(f"{privacy.value}隱私")
 
         description = "查詢" + ("所有" if not filter_description else "、".join(filter_description)) + "的貼文"
 
@@ -404,7 +636,8 @@ def get_posts(
                 "filter": {
                     "userid": userid,
                     "event": event,
-                    "category": category,
+                    "category": category.value if category else None,
+                    "privacy": privacy.value if privacy else None,
                     "description": description
                 }
             },
@@ -415,7 +648,12 @@ def get_posts(
         raise HTTPException(status_code=500, detail=f"查詢失敗: {str(e)}")
 
 
-@router.post("/witness")
+@router.post(
+    "/witness",
+    response_model=CreateWitnessResponse,
+    summary="新增見證",
+    response_description="成功返回見證和原貼文摘要"
+)
 def create_witness(witness: WitnessCreate, db: Session = Depends(get_db)):
     """新增見證"""
     try:
@@ -437,7 +675,8 @@ def create_witness(witness: WitnessCreate, db: Session = Depends(get_db)):
             content=witness.content,
             parent_docid=witness.parent_docid,  # 原貼文的 docid
             event="witness",
-            category=target_post.category
+            category=target_post.category,
+            privacy=target_post.privacy
         )
 
         db.add(db_witness)
@@ -467,7 +706,12 @@ def create_witness(witness: WitnessCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"添加見證失敗: {str(e)}")
 
 
-@router.get("/witness-list")
+@router.get(
+    "/witness-list",
+    response_model=GetWitnessListResponse,
+    summary="查詢見證列表",
+    response_description="成功返回見證列表"
+)
 def get_witness_list(
         page: int = Query(1, ge=1, description="頁碼"),
         limit: int = Query(10, ge=1, le=100, description="每頁筆數"),

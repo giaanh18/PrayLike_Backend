@@ -18,10 +18,12 @@ class Post(Base):
     userid = Column(String(100), nullable=False)
     content = Column(Text, nullable=False)
     datetime = Column(DateTime, default=get_taipei_time)
+    title = Column(String(255), nullable=True)
     uuid = Column(String(255), nullable=True)
     parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
     event = Column(String, nullable=False)  # "post" 或 "comment"
     category = Column(String(50), nullable=True)  # 新增 category 欄位
+    privacy = Column(String(20), nullable=False, default="public")  # 貼文隱私權
 
     def _resolved_event(self) -> str:
         """Gracefully handle legacy rows missing the event value."""
@@ -39,12 +41,14 @@ class Post(Base):
             "docid": self.docid,  # 現在是 UUID 字串
             "userid": self.userid,
             "content": self.content,
+            "title": self.title,
             "datetime": self.datetime.strftime('%Y-%m-%d %H:%M:%S') if self.datetime else None,
             "uuid": self.uuid,
             "parent_docid": self.parent_docid,
             "event": self._resolved_event(),
             "timezone": "Asia/Taipei",
             "category": self.category,
+            "privacy": self.privacy,
             "amen_count": getattr(self, "amen_count", 0),
             "amened": getattr(self, "amened", False),
             "witnessed": getattr(self, "witnessed", False)
@@ -91,4 +95,24 @@ class UserProfile(Base):
             "tribe": int(self.tribe) if self.tribe is not None else None,
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
             "updated_at": self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
+        }
+
+
+class UserFriend(Base):
+    __tablename__ = "user_friend"
+    __table_args__ = (
+        UniqueConstraint("user_id", "friend_user_id", name="uq_user_friend_pair"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(120), nullable=False, index=True)
+    friend_user_id = Column(String(120), nullable=False, index=True)
+    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "friend_user_id": self.friend_user_id,
+            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
         }

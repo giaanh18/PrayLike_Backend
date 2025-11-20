@@ -32,6 +32,12 @@ def create_tables():
         if 'category' not in post_columns:
             connection.execute(
                 text("ALTER TABLE create_post ADD COLUMN category VARCHAR(100)"))
+        if 'title' not in post_columns:
+            connection.execute(
+                text("ALTER TABLE create_post ADD COLUMN title VARCHAR(255)"))
+        if 'privacy' not in post_columns:
+            connection.execute(
+                text("ALTER TABLE create_post ADD COLUMN privacy VARCHAR(20) NOT NULL DEFAULT 'public'"))
         table_names = inspector.get_table_names()
         if 'user_profile' in table_names:
             profile_columns = {column['name']
