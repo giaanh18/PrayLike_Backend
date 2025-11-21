@@ -1223,8 +1223,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 bearer = HTTPBearer(auto_error=False)
 
-def get_current_subject(request: Request, cred: HTTPAuthorizationCredentials = Depends(bearer)) -> str:
-    token = cred.credentials if cred else request.cookies.get(COOKIE_ACCESS_NAME)
+def get_current_subject(request: Request, cred: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> str:
+    # When called as a dependency FastAPI resolves `cred` to HTTPAuthorizationCredentials.
+    # When invoked manually (e.g. helper call inside api.py) the default value is the raw
+    # `Depends` instance, so guard attribute access to avoid crashes.
+    token = getattr(cred, "credentials", None) if cred else None
+    if not token:
+        token = request.cookies.get(COOKIE_ACCESS_NAME)
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
     try:
