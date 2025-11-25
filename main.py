@@ -7,6 +7,7 @@ import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
 from ycoin.ycoin_router import router as ycoin_router
 from module.auth import register_auth
+from module.friend import router as friend_router
 
 # 允許的前端來源（逗號分隔），避免使用 * 搭配 credentials
 allowed_origins = os.getenv(
@@ -33,6 +34,7 @@ app.add_middleware(
 # 包含 API 路由
 app.include_router(router)
 app.include_router(ycoin_router)
+app.include_router(friend_router)
 register_auth(app)
 
 

@@ -116,3 +116,26 @@ class UserFriend(Base):
             "friend_user_id": self.friend_user_id,
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
         }
+
+
+class FriendInvitation(Base):
+    __tablename__ = "friend_invitation"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    requester_user_id = Column(String(120), nullable=False, index=True)
+    target_user_id = Column(String(120), nullable=False, index=True)
+    status = Column(String(20), nullable=False, default="pending")  # pending/accepted/declined
+    message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+    responded_at = Column(DateTime, nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "requester_user_id": self.requester_user_id,
+            "target_user_id": self.target_user_id,
+            "status": self.status,
+            "message": self.message,
+            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
+            "responded_at": self.responded_at.strftime('%Y-%m-%d %H:%M:%S') if self.responded_at else None,
+        }

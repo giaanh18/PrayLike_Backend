@@ -29,35 +29,6 @@ class Privacy(str, Enum):
     INDIVIDUAL = "individual"
 
 
-class UserProfileResult(BaseModel):
-    user_id: str
-    name: str
-    email: Optional[str]
-    tribe: Optional[int]
-
-
-class UserProfileSearchResponse(BaseModel):
-    status: Literal["success"]
-    data: UserProfileResult
-    message: str
-
-
-class AddFriendRequest(BaseModel):
-    requester_user_id: str
-    target_user_id: str
-
-
-class FriendPair(BaseModel):
-    user_id: str
-    friend_user_id: str
-
-
-class AddFriendResponse(BaseModel):
-    status: Literal["success"]
-    data: FriendPair
-    message: str
-
-
 class PostCreate(BaseModel):
     userid: Optional[str] = None
     content: str
@@ -216,87 +187,6 @@ def resolve_request_userid(request: Request, db: Session, provided_userid: Optio
         raise HTTPException(status_code=401, detail="未登入")
 
     return resolved_userid
-
-
-@router.get(
-    "/users/search",
-    response_model=UserProfileSearchResponse,
-    summary="透過 user_id 查詢使用者",
-    response_description="找到使用者回傳基本資料"
-)
-def search_user_by_id(user_id: str = Query(..., description="要查詢的 user_id"), db: Session = Depends(get_db)):
-    """依 user_id 查詢使用者資料"""
-    lookup_id = user_id.strip()
-    if not lookup_id:
-        raise HTTPException(status_code=400, detail="user_id 不可為空")
-
-    profile = db.query(UserProfile).filter(UserProfile.user_id == lookup_id).first()
-    if not profile:
-        raise HTTPException(status_code=404, detail=f"找不到 user_id {lookup_id} 的使用者")
-
-    return {
-        "status": "success",
-        "data": {
-            "user_id": profile.user_id,
-            "name": profile.name,
-            "email": profile.email,
-            "tribe": profile.tribe
-        },
-        "message": f"找到使用者 {lookup_id}"
-    }
-
-
-@router.post(
-    "/friends",
-    response_model=AddFriendResponse,
-    summary="加家人(好友)",
-    response_description="成功建立好友關係"
-)
-def add_friend(payload: AddFriendRequest, db: Session = Depends(get_db)):
-    """建立互為家人/好友的關係"""
-    requester = payload.requester_user_id.strip()
-    target = payload.target_user_id.strip()
-
-    if not requester or not target:
-        raise HTTPException(status_code=400, detail="requester_user_id 和 target_user_id 皆不可為空")
-    if requester == target:
-        raise HTTPException(status_code=400, detail="不能將自己加入家人")
-
-    profiles = db.query(UserProfile).filter(UserProfile.user_id.in_([requester, target])).all()
-    found_ids = {profile.user_id for profile in profiles}
-    missing = [uid for uid in [requester, target] if uid not in found_ids]
-    if missing:
-        raise HTTPException(status_code=404, detail=f"找不到 user_id: {', '.join(missing)}")
-
-    user_a, user_b = sorted([requester, target])
-    existing = db.query(UserFriend).filter(
-        UserFriend.user_id == user_a,
-        UserFriend.friend_user_id == user_b
-    ).first()
-
-    if existing:
-        message = "已經是好友"
-        pair_data = existing.to_dict()
-    else:
-        friend = UserFriend(user_id=user_a, friend_user_id=user_b)
-        try:
-            db.add(friend)
-            db.commit()
-            db.refresh(friend)
-        except IntegrityError as exc:
-            db.rollback()
-            raise HTTPException(status_code=500, detail=f"建立好友關係失敗: {str(exc)}")
-        pair_data = friend.to_dict()
-        message = "成功加為家人/好友"
-
-    return {
-        "status": "success",
-        "data": {
-            "user_id": pair_data["user_id"],
-            "friend_user_id": pair_data["friend_user_id"]
-        },
-        "message": message
-    }
 
 
 @router.post(
