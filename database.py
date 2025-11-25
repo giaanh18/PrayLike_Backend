@@ -1,3 +1,4 @@
+import uuid
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -25,7 +26,7 @@ def create_tables():
     Base.metadata.create_all(bind=engine)
 
     # Ensure legacy databases pick up new nullable columns without manual migrations.
-    with engine.connect() as connection:
+    with engine.begin() as connection:
         inspector = inspect(connection)
         post_columns = {column['name']
                         for column in inspector.get_columns('create_post')}
@@ -54,3 +55,12 @@ def create_tables():
             if not has_unique_user_id:
                 connection.execute(
                     text("CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profile_user_id ON user_profile (user_id)"))
+        if 'create_post' in table_names:
+            missing_comment_docids = connection.execute(
+                text("SELECT sn FROM create_post WHERE event = 'comment' AND (docid IS NULL OR docid = '')")
+            ).fetchall()
+            for row in missing_comment_docids:
+                connection.execute(
+                    text("UPDATE create_post SET docid = :docid WHERE sn = :sn"),
+                    {"docid": str(uuid.uuid4()), "sn": row[0]}
+                )

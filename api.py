@@ -29,6 +29,12 @@ class Privacy(str, Enum):
     INDIVIDUAL = "individual"
 
 
+class Event(str, Enum):
+    POST = "post"
+    COMMENT = "comment"
+    WITNESS = "witness"
+
+
 class PostCreate(BaseModel):
     userid: Optional[str] = None
     content: str
@@ -210,7 +216,7 @@ def create_post(post: PostCreate, request: Request, db: Session = Depends(get_db
             uuid=post.uuid,  # 可選的 uuid，可能是 None
             category=post.category.value,
             privacy=post.privacy.value,
-            event="post",
+            event=Event.POST.value,
         )
         db.add(db_post)
         db.commit()
@@ -250,7 +256,7 @@ def create_comment(comment: CommentCreate, request: Request, db: Session = Depen
         # 找到要留言的原貼文（使用 docid 和 event 欄位）
         target_post = db.query(Post).filter(
             Post.docid == docid,
-            Post.event.in_(["post", "witness"])  # 確保是貼文
+            Post.event.in_([Event.POST.value, Event.WITNESS.value])  # 確保是貼文
         ).first()
 
         if not target_post:
@@ -259,15 +265,17 @@ def create_comment(comment: CommentCreate, request: Request, db: Session = Depen
                 detail=f"找不到 docid {docid} 的貼文"
             )
 
+        generated_docid = str(uuid.uuid4())
+
         # 建立留言記錄
         db_comment = Post(
-            docid=None,  # 設為 None，因為留言不應該有 docid
+            docid=generated_docid,
             userid=resolved_userid,
             content=comment.content,
             parent_docid=target_post.docid,  # 指向原貼文的 docid
             category=target_post.category,
             privacy=target_post.privacy,
-            event="comment"  # 設定為 "comment" 事件
+            event=Event.COMMENT.value  # 設定為 "comment" 事件
         )
 
         db.add(db_comment)
@@ -312,11 +320,13 @@ def amen_post(docid: str, payload: AmenAction, request: Request, db: Session = D
 
     target_post = db.query(Post).filter(
         Post.docid == docid,
-        Post.event.in_(["post", "witness"])
+        Post.event.in_([Event.POST.value, Event.WITNESS.value, Event.COMMENT.value])
     ).first()
 
     if not target_post:
         raise HTTPException(status_code=404, detail=f"找不到 docid {docid} 的貼文")
+    target_event = (target_post._resolved_event() if hasattr(target_post, "_resolved_event") else target_post.event) or ""
+    is_comment = target_event == Event.COMMENT.value
 
     # 嘗試先刪除既有 Amen，若有則視為收回操作
     deleted = db.query(PostAmen).filter(
@@ -330,11 +340,12 @@ def amen_post(docid: str, payload: AmenAction, request: Request, db: Session = D
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
-        try:
-            remove_amen_grant(db, user_id=resolved_userid, post_docid=docid)
-        except Exception:
-            # 不讓 Y 幣錯誤影響主流程
-            pass
+        if not is_comment:
+            try:
+                remove_amen_grant(db, user_id=resolved_userid, post_docid=docid)
+            except Exception:
+                # 不讓 Y 幣錯誤影響主流程
+                pass
 
         amened = False
         message = "已收回 Amen"
@@ -359,11 +370,12 @@ def amen_post(docid: str, payload: AmenAction, request: Request, db: Session = D
             raise HTTPException(status_code=500, detail=f"Amen 失敗: {str(exc)}")
         else:
             amened = True
-        try:
-            ensure_amen_granted(db, user_id=resolved_userid, post_docid=docid)
-        except Exception:
-            # 不讓 Y 幣錯誤影響主流程
-            pass
+        if not is_comment:
+            try:
+                ensure_amen_granted(db, user_id=resolved_userid, post_docid=docid)
+            except Exception:
+                # 不讓 Y 幣錯誤影響主流程
+                pass
 
         message = "Amen 成功" if amened else "已收回 Amen"
 
@@ -389,7 +401,7 @@ def amen_post(docid: str, payload: AmenAction, request: Request, db: Session = D
 )
 def get_posts(
         userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
-        event: Optional[str] = Query(None, description="事件類型"),
+        event: Optional[Event] = Query(None, description="事件類型"),
         category: Optional[Category] = Query(None, description="貼文分類"),  # 新增分類參數
         viewer_userid: Optional[str] = Query(None, description="查看貼文的使用者，用於判斷是否已 Amen，若未提供將嘗試從 session/token 取得"),
         privacy: Optional[Privacy] = Query(None, description="隱私權設定"),
@@ -440,7 +452,7 @@ def get_posts(
 
         # 如果指定事件類型，則過濾事件
         if event is not None:
-            base_query = base_query.filter(Post.event == event)
+            base_query = base_query.filter(Post.event == event.value)
 
         # 如果指定分類，則過濾分類
         if category is not None:
@@ -539,7 +551,7 @@ def get_posts(
 
         filter_description = []
         if event:
-            filter_description.append(f"{event}")
+            filter_description.append(f"{event.value}")
         if category:
             filter_description.append(f"{category.value}分類")
         if privacy:
@@ -561,7 +573,7 @@ def get_posts(
                 },
                 "filter": {
                     "userid": userid,
-                    "event": event,
+                    "event": event.value if event else None,
                     "category": category.value if category else None,
                     "privacy": privacy.value if privacy else None,
                     "description": description
@@ -601,7 +613,7 @@ def create_witness(witness: WitnessCreate, request: Request, db: Session = Depen
             userid=resolved_userid,
             content=witness.content,
             parent_docid=witness.parent_docid,  # 原貼文的 docid
-            event="witness",
+            event=Event.WITNESS.value,
             category=target_post.category,
             privacy=target_post.privacy
         )

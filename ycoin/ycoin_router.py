@@ -42,7 +42,7 @@ class TxListResponse(BaseModel):
 @router.get("/transactions", response_model=TxListResponse)
 def get_transactions(
         user_id: Optional[str] = None,
-        event_type: Optional[str] = Query(None, regex="^(post|comment|witness)$"),
+        event_type: Optional[str] = Query(None, regex="^(post|comment|witness|amen)$"),
         page: int = Query(1, ge=1),
         limit: int = Query(20, ge=1, le=100),
         db: Session = Depends(get_db)
