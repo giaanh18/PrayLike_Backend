@@ -36,7 +36,6 @@ class Event(str, Enum):
 
 
 class PostCreate(BaseModel):
-    userid: Optional[str] = None
     content: str
     title: Optional[str] = None
     uuid: Optional[str] = None
@@ -45,19 +44,13 @@ class PostCreate(BaseModel):
 
 
 class CommentCreate(BaseModel):
-    userid: Optional[str] = None
     content: str
     docid: str
 
 
 class WitnessCreate(BaseModel):
-    userid: Optional[str] = None
     content: str
     parent_docid: str
-
-
-class AmenAction(BaseModel):
-    userid: Optional[str] = None
 
 
 class PostItem(BaseModel):
@@ -163,8 +156,8 @@ class GetWitnessListResponse(BaseModel):
     message: str
 
 
-def resolve_request_userid(request: Request, db: Session, provided_userid: Optional[str] = None) -> str:
-    """Resolve the current user's ID from session/auth; optionally validate provided value."""
+def resolve_request_userid(request: Request, db: Session) -> str:
+    """Resolve the current user's ID from session/auth (required)."""
     session_user = request.session.get("user") if request and hasattr(request, "session") else None
     resolved_userid = None
     if isinstance(session_user, dict):
@@ -182,13 +175,6 @@ def resolve_request_userid(request: Request, db: Session, provided_userid: Optio
             if profile and profile.user_id:
                 resolved_userid = profile.user_id.strip()
 
-    provided = provided_userid.strip() if provided_userid else None
-    if resolved_userid and provided and resolved_userid != provided:
-        raise HTTPException(status_code=403, detail="使用者身份不一致")
-
-    if not resolved_userid:
-        resolved_userid = provided
-
     if not resolved_userid:
         raise HTTPException(status_code=401, detail="未登入")
 
@@ -204,7 +190,7 @@ def resolve_request_userid(request: Request, db: Session, provided_userid: Optio
 def create_post(post: PostCreate, request: Request, db: Session = Depends(get_db)):
     """上傳貼文"""
     try:
-        resolved_userid = resolve_request_userid(request, db, post.userid)
+        resolved_userid = resolve_request_userid(request, db)
         # 手動生成 docid
         generated_docid = str(uuid.uuid4())
 
@@ -248,7 +234,7 @@ def create_post(post: PostCreate, request: Request, db: Session = Depends(get_db
 def create_comment(comment: CommentCreate, request: Request, db: Session = Depends(get_db)):
     """新增留言"""
     try:
-        resolved_userid = resolve_request_userid(request, db, comment.userid)
+        resolved_userid = resolve_request_userid(request, db)
         docid = comment.docid.strip()
         if not docid:
             raise HTTPException(status_code=400, detail="docid 不可為空")
@@ -300,6 +286,9 @@ def create_comment(comment: CommentCreate, request: Request, db: Session = Depen
             "message": f"成功對貼文 {docid} 留言"
         }
 
+    except HTTPException as e:
+        db.rollback()
+        raise e
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"留言失敗: {str(e)}")
@@ -310,13 +299,13 @@ def create_comment(comment: CommentCreate, request: Request, db: Session = Depen
     summary="Amen 或收回 Amen",
     response_description="成功返回 Amen 結果"
 )
-def amen_post(docid: str, payload: AmenAction, request: Request, db: Session = Depends(get_db)):
+def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
     """對指定貼文進行 Amen，若已 Amen 則改為收回"""
     docid = docid.strip() if docid else docid
     if not docid:
         raise HTTPException(status_code=400, detail="docid 不可為空")
 
-    resolved_userid = resolve_request_userid(request, db, payload.userid)
+    resolved_userid = resolve_request_userid(request, db)
 
     target_post = db.query(Post).filter(
         Post.docid == docid,
@@ -403,7 +392,6 @@ def get_posts(
         userid: Optional[str] = Query(None, description="指定用戶ID，不填則查詢所有用戶"),
         event: Optional[Event] = Query(None, description="事件類型"),
         category: Optional[Category] = Query(None, description="貼文分類"),  # 新增分類參數
-        viewer_userid: Optional[str] = Query(None, description="查看貼文的使用者，用於判斷是否已 Amen，若未提供將嘗試從 session/token 取得"),
         privacy: Optional[Privacy] = Query(None, description="隱私權設定"),
         page: int = Query(1, ge=1, description="頁碼"),
         limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
@@ -414,7 +402,7 @@ def get_posts(
     分頁API，支援根據事件類型和分類篩選
     """
     try:
-        resolved_viewer_id = viewer_userid
+        resolved_viewer_id = None
         session_user = request.session.get("user") if request and hasattr(request, "session") else None
         if not resolved_viewer_id and isinstance(session_user, dict):
             session_uid = session_user.get("user_id")
@@ -595,7 +583,7 @@ def get_posts(
 def create_witness(witness: WitnessCreate, request: Request, db: Session = Depends(get_db)):
     """新增見證"""
     try:
-        resolved_userid = resolve_request_userid(request, db, witness.userid)
+        resolved_userid = resolve_request_userid(request, db)
         # 要見證的原貼文
         target_post = db.query(Post).filter(
             Post.docid == witness.parent_docid,
@@ -640,6 +628,9 @@ def create_witness(witness: WitnessCreate, request: Request, db: Session = Depen
             "message": "成功對貼文添加見證"
         }
 
+    except HTTPException as e:
+        db.rollback()
+        raise e
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"添加見證失敗: {str(e)}")
