@@ -1,0 +1,375 @@
+import math
+import uuid
+from typing import List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from database import get_db
+from dependencies import get_current_userid
+from models import Post, PostAmen
+from routers.posts import Category, Event, PostItem
+from ycoin.ycoin_service import ensure_amen_granted, remove_amen_grant, safe_award_for_postlike
+from pydantic import BaseModel
+
+router = APIRouter(prefix="/api", tags=["Interactions"])
+
+
+class CommentCreate(BaseModel):
+    content: str
+    docid: str
+
+
+class TargetPostSummary(BaseModel):
+    sn: int
+    docid: Optional[str]
+    content: str
+
+
+class CommentResponseData(BaseModel):
+    comment: PostItem
+    target_post: TargetPostSummary
+
+
+class CreateCommentResponse(BaseModel):
+    status: Literal["success"]
+    data: CommentResponseData
+    message: str
+
+
+class WitnessCreate(BaseModel):
+    content: str
+    parent_docid: str
+
+
+class WitnessTargetSummary(BaseModel):
+    sn: int
+    docid: Optional[str]
+    content: str
+    category: Optional[Category]
+
+
+class WitnessResponseData(BaseModel):
+    witness: PostItem
+    target_post: WitnessTargetSummary
+
+
+class CreateWitnessResponse(BaseModel):
+    status: Literal["success"]
+    data: WitnessResponseData
+    message: str
+
+
+class WitnessListEntry(PostItem):
+    original_post: Optional[PostItem] = None
+
+
+class PageInfo(BaseModel):
+    current_page: int
+    total_pages: int
+    total_items: int
+    per_page: int
+    has_next: bool
+    has_prev: bool
+
+
+class WitnessListData(BaseModel):
+    witnesses: List[WitnessListEntry]
+    pageinfo: PageInfo
+
+
+class GetWitnessListResponse(BaseModel):
+    status: Literal["success"]
+    data: WitnessListData
+    message: str
+
+
+@router.post(
+    "/comment",
+    response_model=CreateCommentResponse,
+    summary="新增留言",
+    response_description="成功返回留言和目標貼文摘要"
+)
+def create_comment(
+    comment: CommentCreate,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
+    """新增留言"""
+    try:
+        docid = comment.docid.strip()
+        if not docid:
+            raise HTTPException(status_code=400, detail="docid 不可為空")
+
+        # 找到要留言的原貼文（使用 docid 和 event 欄位）
+        target_post = db.query(Post).filter(
+            Post.docid == docid,
+            Post.event.in_([Event.POST.value, Event.WITNESS.value])  # 確保是貼文
+        ).first()
+
+        if not target_post:
+            raise HTTPException(
+                status_code=404,
+                detail=f"找不到 docid {docid} 的貼文"
+            )
+
+        generated_docid = str(uuid.uuid4())
+
+        # 建立留言記錄
+        db_comment = Post(
+            docid=generated_docid,
+            userid=current_user_id,
+            content=comment.content,
+            parent_docid=target_post.docid,  # 指向原貼文的 docid
+            category=target_post.category,
+            privacy=target_post.privacy,
+            event=Event.COMMENT.value  # 設定為 "comment" 事件
+        )
+
+        db.add(db_comment)
+        db.commit()
+        db.refresh(db_comment)
+        try:
+            safe_award_for_postlike(db, post_obj=db_comment)
+        except Exception:
+            pass
+
+        return {
+            "status": "success",
+            "data": {
+                "comment": db_comment.to_dict(),
+                "target_post": {
+                    "sn": target_post.sn,
+                    "docid": target_post.docid,
+                    "content": target_post.content[:50] + "..." if len(
+                        target_post.content) > 50 else target_post.content
+                }
+            },
+            "message": f"成功對貼文 {docid} 留言"
+        }
+
+    except HTTPException as e:
+        db.rollback()
+        raise e
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"留言失敗: {str(e)}")
+
+
+@router.post(
+    "/posts/{docid}/amen",
+    summary="Amen 或收回 Amen",
+    response_description="成功返回 Amen 結果"
+)
+def amen_post(
+    docid: str,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
+    """對指定貼文進行 Amen，若已 Amen 則改為收回"""
+    docid = docid.strip() if docid else docid
+    if not docid:
+        raise HTTPException(status_code=400, detail="docid 不可為空")
+
+    target_post = db.query(Post).filter(
+        Post.docid == docid,
+        Post.event.in_([Event.POST.value, Event.WITNESS.value, Event.COMMENT.value])
+    ).first()
+
+    if not target_post:
+        raise HTTPException(status_code=404, detail=f"找不到 docid {docid} 的貼文")
+    target_event = (target_post._resolved_event() if hasattr(target_post, "_resolved_event") else target_post.event) or ""
+    is_comment = target_event == Event.COMMENT.value
+
+    # 嘗試先刪除既有 Amen，若有則視為收回操作
+    deleted = db.query(PostAmen).filter(
+        PostAmen.post_docid == docid,
+        PostAmen.userid == current_user_id
+    ).delete(synchronize_session=False)
+
+    if deleted:
+        target_post.cached_amen_count = max((target_post.cached_amen_count or 0) - deleted, 0)
+        try:
+            db.add(target_post)
+            db.commit()
+            db.refresh(target_post)
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
+        if not is_comment:
+            try:
+                remove_amen_grant(db, user_id=current_user_id, post_docid=docid)
+            except Exception:
+                # 不讓 Y 幣錯誤影響主流程
+                pass
+
+        amened = False
+        message = "已收回 Amen"
+    else:
+        amen_created = False
+        amen = PostAmen(post_docid=docid, userid=current_user_id)
+        try:
+            db.add(amen)
+            target_post.cached_amen_count = (target_post.cached_amen_count or 0) + 1
+            db.add(target_post)
+            db.commit()
+            db.refresh(amen)
+            db.refresh(target_post)
+            amen_created = True
+        except IntegrityError:
+            db.rollback()
+            # 競爭情況下再確認是否已存在 Amen
+            existing = db.query(PostAmen).filter(
+                PostAmen.post_docid == docid,
+                PostAmen.userid == current_user_id
+            ).first()
+            if not existing:
+                raise HTTPException(status_code=500, detail="Amen 建立失敗")
+            amened = True
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Amen 失敗: {str(exc)}")
+        else:
+            amened = True
+            if not amen_created:
+                db.refresh(target_post)
+        if not is_comment:
+            try:
+                ensure_amen_granted(db, user_id=current_user_id, post_docid=docid)
+            except Exception:
+                # 不讓 Y 幣錯誤影響主流程
+                pass
+
+        message = "Amen 成功" if amened else "已收回 Amen"
+
+    amen_count = target_post.cached_amen_count if target_post and hasattr(target_post, "cached_amen_count") else 0
+
+    return {
+        "status": "success",
+        "data": {
+            "post_docid": docid,
+            "userid": current_user_id,
+            "amen_count": amen_count,
+            "amened": amened
+        },
+        "message": message
+    }
+
+
+@router.post(
+    "/witness",
+    response_model=CreateWitnessResponse,
+    summary="新增見證",
+    response_description="成功返回見證和原貼文摘要"
+)
+def create_witness(
+    witness: WitnessCreate,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
+    """新增見證"""
+    try:
+        # 要見證的原貼文
+        target_post = db.query(Post).filter(
+            Post.docid == witness.parent_docid,
+        ).first()
+
+        if not target_post:
+            raise HTTPException(
+                status_code=404,
+                detail=f"找不到 docid {witness.parent_docid} 的貼文"
+            )
+
+        # 見證記錄
+        db_witness = Post(
+            docid=str(uuid.uuid4()),
+            userid=current_user_id,
+            content=witness.content,
+            parent_docid=witness.parent_docid,  # 原貼文的 docid
+            event=Event.WITNESS.value,
+            category=target_post.category,
+            privacy=target_post.privacy
+        )
+
+        db.add(db_witness)
+        db.commit()
+        db.refresh(db_witness)
+        try:
+            safe_award_for_postlike(db, post_obj=db_witness)
+        except Exception:
+            pass
+
+        return {
+            "status": "success",
+            "data": {
+                "witness": db_witness.to_dict(),
+                "target_post": {
+                    "sn": target_post.sn,
+                    "docid": target_post.docid,
+                    "content": target_post.content,
+                    "category": target_post.category
+                }
+            },
+            "message": "成功對貼文添加見證"
+        }
+
+    except HTTPException as e:
+        db.rollback()
+        raise e
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"添加見證失敗: {str(e)}")
+
+
+@router.get(
+    "/witness-list",
+    response_model=GetWitnessListResponse,
+    summary="查詢見證列表",
+    response_description="成功返回見證列表"
+)
+def get_witness_list(
+        page: int = Query(1, ge=1, description="頁碼"),
+        limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
+        db: Session = Depends(get_db)
+):
+    """獲取見證列表"""
+    try:
+        # 查詢event為witness的記錄
+        base_query = db.query(Post).filter(Post.event == Event.WITNESS.value)
+        total_items = base_query.count()
+        total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
+        offset = (page - 1) * limit
+        witnesses = base_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
+
+        # 見證對應的原貼文信息
+        result = []
+        for witness_obj in witnesses:
+            witness_dict = witness_obj.to_dict()
+            # 原貼文
+            if witness_obj.parent_docid:
+                original_post = db.query(Post).filter(
+                    Post.docid == witness_obj.parent_docid
+                ).first()
+                if original_post:
+                    witness_dict["original_post"] = original_post.to_dict()
+            result.append(witness_dict)
+
+        return {
+            "status": "success",
+            "data": {
+                "witnesses": result,
+                "pageinfo": {
+                    "current_page": page,
+                    "total_pages": total_pages,
+                    "total_items": total_items,
+                    "per_page": limit,
+                    "has_next": page < total_pages,
+                    "has_prev": page > 1
+                }
+            },
+            "message": f"成功獲取見證列表，第 {page} 頁，共 {total_pages} 頁，總計 {total_items} 篇見證"
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"獲取見證列表失敗: {str(e)}")
