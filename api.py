@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, literal, and_, or_, exists
 from sqlalchemy.exc import IntegrityError
 from ycoin.ycoin_service import safe_award_for_postlike, ensure_amen_granted, remove_amen_grant
 from database import get_db
+from dependencies import get_current_userid, get_optional_userid
 from models import Post, PostAmen, UserProfile, UserFriend
-from module.auth import get_current_subject
 from pydantic import BaseModel
 from typing import List, Literal, Optional
 from enum import Enum
@@ -156,47 +156,25 @@ class GetWitnessListResponse(BaseModel):
     message: str
 
 
-def resolve_request_userid(request: Request, db: Session) -> str:
-    """Resolve the current user's ID from session/auth (required)."""
-    session_user = request.session.get("user") if request and hasattr(request, "session") else None
-    resolved_userid = None
-    if isinstance(session_user, dict):
-        candidate = session_user.get("user_id")
-        if isinstance(candidate, str) and candidate.strip():
-            resolved_userid = candidate.strip()
-
-    if not resolved_userid:
-        try:
-            subject = get_current_subject(request)
-        except HTTPException:
-            subject = None
-        if subject:
-            profile = db.query(UserProfile).filter(UserProfile.email == subject).one_or_none()
-            if profile and profile.user_id:
-                resolved_userid = profile.user_id.strip()
-
-    if not resolved_userid:
-        raise HTTPException(status_code=401, detail="未登入")
-
-    return resolved_userid
-
-
 @router.post(
     "/posts",
     response_model=CreatePostResponse,
     summary="新增貼文",
     response_description="成功返回新增貼文的內容"
 )
-def create_post(post: PostCreate, request: Request, db: Session = Depends(get_db)):
+def create_post(
+    post: PostCreate,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
     """上傳貼文"""
     try:
-        resolved_userid = resolve_request_userid(request, db)
         # 手動生成 docid
         generated_docid = str(uuid.uuid4())
 
         db_post = Post(
             docid=generated_docid,  # 手動設定 docid
-            userid=resolved_userid,
+            userid=current_user_id,
             content=post.content,
             title=post.title,
             uuid=post.uuid,  # 可選的 uuid，可能是 None
@@ -231,10 +209,13 @@ def create_post(post: PostCreate, request: Request, db: Session = Depends(get_db
     summary="新增留言",
     response_description="成功返回留言和目標貼文摘要"
 )
-def create_comment(comment: CommentCreate, request: Request, db: Session = Depends(get_db)):
+def create_comment(
+    comment: CommentCreate,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
     """新增留言"""
     try:
-        resolved_userid = resolve_request_userid(request, db)
         docid = comment.docid.strip()
         if not docid:
             raise HTTPException(status_code=400, detail="docid 不可為空")
@@ -256,7 +237,7 @@ def create_comment(comment: CommentCreate, request: Request, db: Session = Depen
         # 建立留言記錄
         db_comment = Post(
             docid=generated_docid,
-            userid=resolved_userid,
+            userid=current_user_id,
             content=comment.content,
             parent_docid=target_post.docid,  # 指向原貼文的 docid
             category=target_post.category,
@@ -299,13 +280,15 @@ def create_comment(comment: CommentCreate, request: Request, db: Session = Depen
     summary="Amen 或收回 Amen",
     response_description="成功返回 Amen 結果"
 )
-def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
+def amen_post(
+    docid: str,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
     """對指定貼文進行 Amen，若已 Amen 則改為收回"""
     docid = docid.strip() if docid else docid
     if not docid:
         raise HTTPException(status_code=400, detail="docid 不可為空")
-
-    resolved_userid = resolve_request_userid(request, db)
 
     target_post = db.query(Post).filter(
         Post.docid == docid,
@@ -320,7 +303,7 @@ def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
     # 嘗試先刪除既有 Amen，若有則視為收回操作
     deleted = db.query(PostAmen).filter(
         PostAmen.post_docid == docid,
-        PostAmen.userid == resolved_userid
+        PostAmen.userid == current_user_id
     ).delete(synchronize_session=False)
 
     if deleted:
@@ -331,7 +314,7 @@ def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
             raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
         if not is_comment:
             try:
-                remove_amen_grant(db, user_id=resolved_userid, post_docid=docid)
+                remove_amen_grant(db, user_id=current_user_id, post_docid=docid)
             except Exception:
                 # 不讓 Y 幣錯誤影響主流程
                 pass
@@ -339,7 +322,7 @@ def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
         amened = False
         message = "已收回 Amen"
     else:
-        amen = PostAmen(post_docid=docid, userid=resolved_userid)
+        amen = PostAmen(post_docid=docid, userid=current_user_id)
         try:
             db.add(amen)
             db.commit()
@@ -349,7 +332,7 @@ def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
             # 競爭情況下再確認是否已存在 Amen
             existing = db.query(PostAmen).filter(
                 PostAmen.post_docid == docid,
-                PostAmen.userid == resolved_userid
+                PostAmen.userid == current_user_id
             ).first()
             if not existing:
                 raise HTTPException(status_code=500, detail="Amen 建立失敗")
@@ -361,7 +344,7 @@ def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
             amened = True
         if not is_comment:
             try:
-                ensure_amen_granted(db, user_id=resolved_userid, post_docid=docid)
+                ensure_amen_granted(db, user_id=current_user_id, post_docid=docid)
             except Exception:
                 # 不讓 Y 幣錯誤影響主流程
                 pass
@@ -374,7 +357,7 @@ def amen_post(docid: str, request: Request, db: Session = Depends(get_db)):
         "status": "success",
         "data": {
             "post_docid": docid,
-            "userid": resolved_userid,
+            "userid": current_user_id,
             "amen_count": amen_count,
             "amened": amened
         },
@@ -395,29 +378,14 @@ def get_posts(
         privacy: Optional[Privacy] = Query(None, description="隱私權設定"),
         page: int = Query(1, ge=1, description="頁碼"),
         limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
-        request: Request = None,
-        db: Session = Depends(get_db)
+        db: Session = Depends(get_db),
+        viewer_user_id: Optional[str] = Depends(get_optional_userid)
 ):
     """
     分頁API，支援根據事件類型和分類篩選
     """
     try:
-        resolved_viewer_id = None
-        session_user = request.session.get("user") if request and hasattr(request, "session") else None
-        if not resolved_viewer_id and isinstance(session_user, dict):
-            session_uid = session_user.get("user_id")
-            if session_uid:
-                resolved_viewer_id = session_uid
-
-        if not resolved_viewer_id:
-            try:
-                subject = get_current_subject(request)
-            except HTTPException:
-                subject = None
-            if subject:
-                profile = db.query(UserProfile).filter(UserProfile.email == subject).one_or_none()
-                if profile and profile.user_id:
-                    resolved_viewer_id = profile.user_id
+        resolved_viewer_id = viewer_user_id
 
         viewer_tribe = None
         if resolved_viewer_id:
@@ -580,10 +548,13 @@ def get_posts(
     summary="新增見證",
     response_description="成功返回見證和原貼文摘要"
 )
-def create_witness(witness: WitnessCreate, request: Request, db: Session = Depends(get_db)):
+def create_witness(
+    witness: WitnessCreate,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
     """新增見證"""
     try:
-        resolved_userid = resolve_request_userid(request, db)
         # 要見證的原貼文
         target_post = db.query(Post).filter(
             Post.docid == witness.parent_docid,
@@ -598,7 +569,7 @@ def create_witness(witness: WitnessCreate, request: Request, db: Session = Depen
         # 見證記錄
         db_witness = Post(
             docid=str(uuid.uuid4()),
-            userid=resolved_userid,
+            userid=current_user_id,
             content=witness.content,
             parent_docid=witness.parent_docid,  # 原貼文的 docid
             event=Event.WITNESS.value,
