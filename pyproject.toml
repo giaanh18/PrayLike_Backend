@@ -5,6 +5,7 @@ description = "Add your description here"
 requires-python = ">=3.10"
 dependencies = [
     "aiosmtplib>=4.0.2",
+    "alembic>=1.17.2",
     "fastapi>=0.116.2",
     "httpx>=0.28.1",
     "itsdangerous>=2.2.0",
