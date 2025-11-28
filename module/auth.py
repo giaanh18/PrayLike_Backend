@@ -846,8 +846,7 @@ async def start_login(
     return RedirectResponse(authorize_url)
 
 
-@auth_router.api_route("/{provider}/callback", methods=["GET", "POST"])
-async def oauth_callback(provider: str, request: Request):
+async def _handle_oauth_callback(provider: str, request: Request):
     provider_cfg = registry.get(provider)
     if provider_cfg is None:
         raise HTTPException(
@@ -948,6 +947,16 @@ async def oauth_callback(provider: str, request: Request):
     set_refresh_cookie(resp, refresh_token)
     request.session["first_login"] = first_login
     return resp
+
+
+@auth_router.get("/{provider}/callback", name="oauth_callback")
+async def oauth_callback_get(provider: str, request: Request):
+    return await _handle_oauth_callback(provider, request)
+
+
+@auth_router.post("/{provider}/callback", name="oauth_callback_post")
+async def oauth_callback_post(provider: str, request: Request):
+    return await _handle_oauth_callback(provider, request)
 
 
 
