@@ -307,8 +307,11 @@ def amen_post(
     ).delete(synchronize_session=False)
 
     if deleted:
+        target_post.cached_amen_count = max((target_post.cached_amen_count or 0) - deleted, 0)
         try:
+            db.add(target_post)
             db.commit()
+            db.refresh(target_post)
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
@@ -322,11 +325,16 @@ def amen_post(
         amened = False
         message = "已收回 Amen"
     else:
+        amen_created = False
         amen = PostAmen(post_docid=docid, userid=current_user_id)
         try:
             db.add(amen)
+            target_post.cached_amen_count = (target_post.cached_amen_count or 0) + 1
+            db.add(target_post)
             db.commit()
             db.refresh(amen)
+            db.refresh(target_post)
+            amen_created = True
         except IntegrityError:
             db.rollback()
             # 競爭情況下再確認是否已存在 Amen
@@ -342,6 +350,8 @@ def amen_post(
             raise HTTPException(status_code=500, detail=f"Amen 失敗: {str(exc)}")
         else:
             amened = True
+            if not amen_created:
+                db.refresh(target_post)
         if not is_comment:
             try:
                 ensure_amen_granted(db, user_id=current_user_id, post_docid=docid)
@@ -351,7 +361,7 @@ def amen_post(
 
         message = "Amen 成功" if amened else "已收回 Amen"
 
-    amen_count = db.query(func.count(PostAmen.id)).filter(PostAmen.post_docid == docid).scalar() or 0
+    amen_count = target_post.cached_amen_count if target_post and hasattr(target_post, "cached_amen_count") else 0
 
     return {
         "status": "success",
@@ -451,11 +461,6 @@ def get_posts(
         else:
             base_query = base_query.filter(Post.privacy == Privacy.PUBLIC.value)
 
-        amen_count_subq = db.query(
-            PostAmen.post_docid.label("post_docid"),
-            func.count(PostAmen.id).label("amen_count")
-        ).group_by(PostAmen.post_docid).subquery()
-
         viewer_amen_subq = None
         viewer_witness_subq = None
         if resolved_viewer_id:
@@ -472,9 +477,6 @@ def get_posts(
             ).group_by(Post.parent_docid).subquery()
 
         enriched_query = base_query
-        enriched_query = enriched_query.outerjoin(
-            amen_count_subq, Post.docid == amen_count_subq.c.post_docid
-        ).add_columns(func.coalesce(amen_count_subq.c.amen_count, 0).label("amen_count"))
 
         if viewer_amen_subq is not None:
             enriched_query = enriched_query.outerjoin(
@@ -498,9 +500,9 @@ def get_posts(
         # 查詢分頁資料（按時間降序排列）
         results = enriched_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
         posts = []
-        for post, amen_count, amened_value, witnessed_value in results:
+        for post, amened_value, witnessed_value in results:
             post_dict = post.to_dict()
-            post_dict["amen_count"] = amen_count or 0
+            post_dict["amen_count"] = getattr(post, "cached_amen_count", post_dict.get("amen_count", 0))
             post_dict["amened"] = bool(amened_value)
             post_dict["witnessed"] = bool(witnessed_value)
             posts.append(post_dict)

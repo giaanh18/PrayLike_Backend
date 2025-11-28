@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index
 from database import Base
 from datetime import datetime
 from pytz import timezone, UTC
@@ -13,6 +13,12 @@ def get_taipei_time():
 
 class Post(Base):
     __tablename__ = "create_post"
+    __table_args__ = (
+        Index("ix_create_post_userid", "userid"),
+        Index("ix_create_post_event", "event"),
+        Index("ix_create_post_datetime", "datetime"),
+        Index("ix_create_post_parent_docid", "parent_docid"),
+    )
     sn = Column(Integer, primary_key=True, autoincrement=True)  # 新的主鍵
     docid = Column(String(255), nullable=True, unique=True)
     userid = Column(String(100), nullable=False)
@@ -24,6 +30,7 @@ class Post(Base):
     event = Column(String, nullable=False)  # "post" 或 "comment"
     category = Column(String(50), nullable=True)  # 新增 category 欄位
     privacy = Column(String(20), nullable=False, default="public")  # 貼文隱私權
+    cached_amen_count = Column(Integer, nullable=False, default=0)
 
     def _resolved_event(self) -> str:
         """Gracefully handle legacy rows missing the event value."""
@@ -49,7 +56,7 @@ class Post(Base):
             "timezone": "Asia/Taipei",
             "category": self.category,
             "privacy": self.privacy,
-            "amen_count": getattr(self, "amen_count", 0),
+            "amen_count": getattr(self, "cached_amen_count", getattr(self, "amen_count", 0)),
             "amened": getattr(self, "amened", False),
             "witnessed": getattr(self, "witnessed", False)
         }
