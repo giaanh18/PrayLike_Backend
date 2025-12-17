@@ -3,6 +3,7 @@ from enum import Enum
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,9 +28,13 @@ class UserProfileResult(BaseModel):
     tribe: Optional[int]
 
 
+class UserProfileSearchData(BaseModel):
+    results: List[UserProfileResult]
+
+
 class UserProfileSearchResponse(BaseModel):
     status: Literal["success"]
-    data: UserProfileResult
+    data: UserProfileSearchData
     message: str
 
 
@@ -108,28 +113,58 @@ def _sanitize_message(msg: Optional[str]) -> Optional[str]:
 @router.get(
     "/users/search",
     response_model=UserProfileSearchResponse,
-    summary="透過 user_id 查詢使用者",
-    response_description="找到使用者回傳基本資料"
+    summary="透過 user_id 模糊查詢使用者",
+    response_description="找到使用者回傳基本資料，依相似度排序"
 )
-def search_user_by_id(user_id: str = Query(..., description="要查詢的 user_id"), db: Session = Depends(get_db)):
-    """依 user_id 查詢使用者資料"""
+def search_user_by_id(
+    user_id: str = Query(..., description="要查詢的 user_id"),
+    limit: int = Query(10, ge=1, le=50, description="最多返回的筆數"),
+    db: Session = Depends(get_db)
+):
+    """依 user_id 模糊查詢使用者資料並按相似度排序"""
     lookup_id = user_id.strip()
     if not lookup_id:
         raise HTTPException(status_code=400, detail="user_id 不可為空")
 
-    profile = db.query(UserProfile).filter(UserProfile.user_id == lookup_id).first()
-    if not profile:
-        raise HTTPException(status_code=404, detail=f"找不到 user_id {lookup_id} 的使用者")
+    normalized_lookup = lookup_id.lower()
+    like_pattern = f"%{normalized_lookup}%"
+    profiles = db.query(UserProfile).filter(
+        func.lower(UserProfile.user_id).like(like_pattern)
+    ).all()
+
+    if not profiles:
+        raise HTTPException(status_code=404, detail=f"找不到 user_id 包含 {lookup_id} 的使用者")
+
+    def _score(profile: UserProfile):
+        candidate = (profile.user_id or "").strip()
+        lowered = candidate.lower()
+        position = lowered.find(normalized_lookup)
+        is_exact = lowered == normalized_lookup
+        starts_with = position == 0
+        length_gap = abs(len(candidate) - len(lookup_id))
+        return (
+            0 if is_exact else 1 if starts_with else 2,
+            position if position >= 0 else len(candidate),
+            length_gap,
+            candidate
+        )
+
+    sorted_profiles = sorted(profiles, key=_score)[:limit]
 
     return {
         "status": "success",
         "data": {
-            "user_id": profile.user_id,
-            "name": profile.name,
-            "email": profile.email,
-            "tribe": profile.tribe
+            "results": [
+                {
+                    "user_id": profile.user_id,
+                    "name": profile.name,
+                    "email": profile.email,
+                    "tribe": profile.tribe
+                }
+                for profile in sorted_profiles
+            ]
         },
-        "message": f"找到使用者 {lookup_id}"
+        "message": f"找到 {len(sorted_profiles)} 筆符合 {lookup_id} 的使用者"
     }
 
 

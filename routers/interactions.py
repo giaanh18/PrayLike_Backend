@@ -3,13 +3,14 @@ import uuid
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, exists, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_userid
-from models import Post, PostAmen
-from routers.posts import Category, Event, PostItem
+from dependencies import get_current_userid, get_optional_userid
+from models import Post, PostAmen, UserFriend, UserProfile
+from routers.posts import Category, Event, PostItem, Privacy
 from ycoin.ycoin_service import ensure_amen_granted, remove_amen_grant, safe_award_for_postlike
 from pydantic import BaseModel
 
@@ -329,14 +330,82 @@ def create_witness(
     response_description="成功返回見證列表"
 )
 def get_witness_list(
+        docid: Optional[str] = Query(None, description="原貼文 docid，僅查詢對應的見證"),
+        category: Optional[Category] = Query(None, description="見證分類"),
+        privacy: Optional[Privacy] = Query(None, description="隱私權設定"),
         page: int = Query(1, ge=1, description="頁碼"),
         limit: int = Query(10, ge=1, le=100, description="每頁筆數"),
-        db: Session = Depends(get_db)
+        db: Session = Depends(get_db),
+        viewer_user_id: Optional[str] = Depends(get_optional_userid)
 ):
     """獲取見證列表"""
     try:
-        # 查詢event為witness的記錄
-        base_query = db.query(Post).filter(Post.event == Event.WITNESS.value)
+        resolved_viewer_id = viewer_user_id
+        viewer_tribe = None
+        if resolved_viewer_id:
+            viewer_tribe = db.query(UserProfile.tribe).filter(
+                UserProfile.user_id == resolved_viewer_id
+            ).scalar()
+
+        author_profile_subq = db.query(
+            UserProfile.user_id.label("user_id"),
+            UserProfile.tribe.label("tribe")
+        ).subquery()
+
+        cleaned_docid = docid.strip() if docid else None
+
+        # 查詢 event 為 witness 的記錄，支援 docid、分類與隱私篩選
+        base_query = db.query(Post).outerjoin(
+            author_profile_subq, Post.userid == author_profile_subq.c.user_id
+        ).filter(Post.event == Event.WITNESS.value)
+
+        if cleaned_docid:
+            base_query = base_query.filter(Post.parent_docid == cleaned_docid)
+
+        if category:
+            base_query = base_query.filter(Post.category == category.value)
+
+        if privacy:
+            base_query = base_query.filter(Post.privacy == privacy.value)
+
+        if resolved_viewer_id:
+            friend_exists_clause = exists().where(
+                or_(
+                    and_(
+                        UserFriend.user_id == resolved_viewer_id,
+                        UserFriend.friend_user_id == Post.userid
+                    ),
+                    and_(
+                        UserFriend.user_id == Post.userid,
+                        UserFriend.friend_user_id == resolved_viewer_id
+                    )
+                )
+            )
+
+            visibility_conditions = [
+                Post.privacy == Privacy.PUBLIC.value,
+                Post.userid == resolved_viewer_id
+            ]
+
+            if viewer_tribe is not None:
+                visibility_conditions.append(
+                    and_(
+                        Post.privacy == Privacy.TRIBE.value,
+                        author_profile_subq.c.tribe == viewer_tribe
+                    )
+                )
+
+            visibility_conditions.append(
+                and_(
+                    Post.privacy == Privacy.FAMILY.value,
+                    friend_exists_clause
+                )
+            )
+
+            base_query = base_query.filter(or_(*visibility_conditions))
+        else:
+            base_query = base_query.filter(Post.privacy == Privacy.PUBLIC.value)
+
         total_items = base_query.count()
         total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
         offset = (page - 1) * limit
