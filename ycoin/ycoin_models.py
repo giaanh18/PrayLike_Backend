@@ -47,5 +47,4 @@ class YCoinTransaction(Base):
             "source_docid": self.source_docid,
             "context_docid": self.context_docid,
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
-            "meta": self.meta
         }

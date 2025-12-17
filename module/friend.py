@@ -3,8 +3,7 @@ from enum import Enum
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -88,6 +87,25 @@ class RespondInviteRequest(BaseModel):
 class RespondInviteResponse(BaseModel):
     status: Literal["success"]
     data: FriendInvitationItem
+    message: str
+
+
+class FriendListItem(BaseModel):
+    user_id: str
+    name: Optional[str]
+    email: Optional[str]
+    tribe: Optional[int]
+    friend_since: Optional[str]
+
+
+class FriendListData(BaseModel):
+    friends: List[FriendListItem]
+    total: int
+
+
+class FriendListResponse(BaseModel):
+    status: Literal["success"]
+    data: FriendListData
     message: str
 
 
@@ -342,4 +360,58 @@ def respond_invite(
         "status": "success",
         "data": invite.to_dict(),
         "message": "已接受邀請" if payload.accept else "已拒絕邀請"
+    }
+
+
+@router.get(
+    "/friends",
+    response_model=FriendListResponse,
+    summary="取得目前使用者好友列表",
+    response_description="回傳好友清單與總數"
+)
+def list_user_friends(
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid)
+):
+    normalized_user_id = current_user_id.strip()
+
+    relations = db.query(UserFriend).filter(
+        or_(
+            UserFriend.user_id == normalized_user_id,
+            UserFriend.friend_user_id == normalized_user_id
+        )
+    ).order_by(UserFriend.created_at.desc()).all()
+
+    friend_since_map = {}
+    ordered_friend_ids = []
+    for relation in relations:
+        other_id = relation.friend_user_id if relation.user_id == normalized_user_id else relation.user_id
+        if other_id not in friend_since_map:
+            friend_since_map[other_id] = relation.created_at
+            ordered_friend_ids.append(other_id)
+
+    profiles = db.query(UserProfile).filter(
+        UserProfile.user_id.in_(ordered_friend_ids)
+    ).all() if ordered_friend_ids else []
+    profile_map = {item.user_id: item for item in profiles}
+
+    friends = []
+    for fid in ordered_friend_ids:
+        profile = profile_map.get(fid)
+        created_at = friend_since_map.get(fid)
+        friends.append({
+            "user_id": fid,
+            "name": profile.name.strip() if profile and profile.name else None,
+            "email": profile.email if profile else None,
+            "tribe": int(profile.tribe) if profile and profile.tribe is not None else None,
+            "friend_since": created_at.strftime('%Y-%m-%d %H:%M:%S') if created_at else None
+        })
+
+    return {
+        "status": "success",
+        "data": {
+            "friends": friends,
+            "total": len(friends)
+        },
+        "message": "取得好友列表"
     }
