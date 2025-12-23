@@ -1,6 +1,7 @@
-from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index
+import json
+from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index, Boolean, Date
 from database import Base
-from datetime import datetime
+from datetime import datetime, date
 from pytz import timezone, UTC
 
 # 建立台北時區
@@ -145,4 +146,68 @@ class FriendInvitation(Base):
             "message": self.message,
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
             "responded_at": self.responded_at.strftime('%Y-%m-%d %H:%M:%S') if self.responded_at else None,
+        }
+
+
+class TribeActivity(Base):
+    __tablename__ = "tribe_activities"
+    __table_args__ = (
+        Index("ix_tribe_activities_event_date", "event_date"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    activity_id = Column(String(36), nullable=True, index=True)
+    title = Column("name", String(200), nullable=False)
+    location = Column(String(200), nullable=False)
+    event_date = Column(Date, nullable=False)
+    event_time = Column(String(20), nullable=False)
+    description = Column(Text, nullable=True)
+    images_json = Column("image_urls", Text, nullable=True)
+    created_by = Column("creator_userid", String(120), nullable=False, index=True)
+    status = Column(String(20), nullable=False, default="draft")
+    published_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+    updated_at = Column(DateTime, default=get_taipei_time, onupdate=get_taipei_time, nullable=False)
+
+    def _image_list(self):
+        try:
+            parsed = json.loads(self.images_json) if self.images_json else []
+            if isinstance(parsed, list):
+                return [str(item) for item in parsed]
+        except ValueError:
+            return []
+        return []
+
+    def set_images(self, paths):
+        self.images_json = json.dumps(list(paths)) if paths else None
+
+    @property
+    def cover_image(self):
+        images = self._image_list()
+        return images[0] if images else None
+
+    @property
+    def is_published(self) -> bool:
+        return (self.status or "").lower() == "published"
+
+    @is_published.setter
+    def is_published(self, value: bool):
+        self.status = "published" if value else "draft"
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "title": self.title,
+            "location": self.location,
+            "event_date": self.event_date.isoformat() if isinstance(self.event_date, date) else None,
+            "event_time": self.event_time,
+            "description": self.description,
+            "cover_image": self.cover_image,
+            "images": self._image_list(),
+            "tribe": int(getattr(self, "_creator_tribe", None)) if getattr(self, "_creator_tribe", None) is not None else None,
+            "created_by": self.created_by,
+            "is_published": bool(self.is_published),
+            "published_at": self.published_at.strftime('%Y-%m-%d %H:%M:%S') if self.published_at else None,
+            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
+            "updated_at": self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
         }

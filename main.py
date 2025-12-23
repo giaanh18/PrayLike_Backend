@@ -8,6 +8,7 @@ from ycoin.ycoin_router import router as ycoin_router
 from module.auth import register_auth
 from module.friend import router as friend_router
 from routers.interactions import router as interactions_router
+from routers.activities import router as activities_router
 from routers.posts import router as posts_router
 
 # 允許的前端來源（逗號分隔），避免使用 * 搭配 credentials
@@ -37,6 +38,7 @@ app.include_router(posts_router)
 app.include_router(interactions_router)
 app.include_router(ycoin_router)
 app.include_router(friend_router)
+app.include_router(activities_router)
 register_auth(app)
 
 
