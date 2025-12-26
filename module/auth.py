@@ -660,9 +660,27 @@ async def session_info(request: Request):
 def _require_authenticated_email(request: Request) -> str:
     user = request.session.get("user")
     email = _email_from_user_payload(user)
-    if not email:
-        raise HTTPException(status_code=401, detail={"error": "unauthorized"})
-    return email
+    if email:
+        return email
+
+    # Fallback for token-based clients without session data (e.g., mobile app)
+    token = None
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        token = request.cookies.get(COOKIE_ACCESS_NAME)
+    if token:
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"], issuer=JWT_ISSUER)
+            sub = payload.get("sub")
+            normalized = _normalize_email(sub)
+            if normalized:
+                return normalized
+        except Exception:
+            pass
+
+    raise HTTPException(status_code=401, detail={"error": "unauthorized"})
 
 
 class ProfileUpsertBody(BaseModel):

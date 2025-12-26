@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import List, Literal, Optional, Iterable
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, Query
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
+from sqlalchemy.orm import aliased
 
 from database import get_db
 from dependencies import get_current_userid
@@ -128,6 +130,23 @@ def _resolve_tribe(db: Session, user_id: Optional[str]) -> Optional[int]:
     return None
 
 
+def _activity_query_with_creator_tribe(db: Session):
+    creator_profile = aliased(UserProfile)
+    query = db.query(
+        TribeActivity,
+        creator_profile.tribe.label("creator_tribe")
+    ).outerjoin(creator_profile, creator_profile.user_id == TribeActivity.created_by)
+    return query, creator_profile
+
+
+def _get_activity_or_404(db: Session, activity_id: int):
+    query, _ = _activity_query_with_creator_tribe(db)
+    record = query.filter(TribeActivity.id == activity_id).one_or_none()
+    if not record:
+        raise HTTPException(status_code=404, detail="活動不存在")
+    return record
+
+
 def _require_owner(activity: TribeActivity, user_id: str):
     if activity.created_by != user_id:
         raise HTTPException(status_code=403, detail="僅限活動建立者可以執行此操作")
@@ -191,6 +210,8 @@ async def create_activity(
     current_user_id: str = Depends(get_current_userid)
 ):
     tribe = _resolve_tribe(db, current_user_id)
+    if tribe is None:
+        raise HTTPException(status_code=403, detail="尚未設定支派，請先完成支派設定後再建立活動")
 
     data = payload
     if data is None:
@@ -260,9 +281,7 @@ async def update_activity(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
-    activity = db.query(TribeActivity).filter(TribeActivity.id == activity_id).one_or_none()
-    if not activity:
-        raise HTTPException(status_code=404, detail="活動不存在")
+    activity, creator_tribe = _get_activity_or_404(db, activity_id)
     _require_owner(activity, current_user_id)
 
     data = payload
@@ -294,7 +313,6 @@ async def update_activity(
     merged_images = _merge_images(activity._image_list(), new_images, cover_image=requested_cover)
     activity.set_images(merged_images)
 
-    creator_tribe = _resolve_tribe(db, current_user_id)
     if creator_tribe is not None:
         activity._creator_tribe = creator_tribe
 
@@ -328,12 +346,14 @@ def list_activities(
     if viewer_tribe is None:
         raise HTTPException(status_code=403, detail="尚未設定支派，無法查看活動")
 
-    query = db.query(
-        TribeActivity,
-        UserProfile.tribe.label("creator_tribe")
-    ).outerjoin(UserProfile, UserProfile.user_id == TribeActivity.created_by)
+    query, creator_profile = _activity_query_with_creator_tribe(db)
 
-    query = query.filter(UserProfile.tribe == viewer_tribe)
+    query = query.filter(
+        or_(
+            TribeActivity.created_by == current_user_id,
+            and_(creator_profile.tribe == viewer_tribe, TribeActivity.status == "published")
+        )
+    )
 
     total_items = query.count()
     total_pages = max(math.ceil(total_items / limit), 1)
@@ -372,18 +392,10 @@ def get_activity(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
-    record = db.query(
-        TribeActivity,
-        UserProfile.tribe.label("creator_tribe")
-    ).outerjoin(UserProfile, UserProfile.user_id == TribeActivity.created_by).filter(
-        TribeActivity.id == activity_id
-    ).one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="活動不存在")
-    activity, creator_tribe = record
+    activity, creator_tribe = _get_activity_or_404(db, activity_id)
     if activity.created_by != current_user_id:
         viewer_tribe = _resolve_tribe(db, current_user_id)
-        if viewer_tribe is None or creator_tribe != viewer_tribe:
+        if viewer_tribe is None or creator_tribe != viewer_tribe or not activity.is_published:
             raise HTTPException(status_code=403, detail="僅限同支派成員查看")
     return {
         "status": "success",
@@ -404,15 +416,7 @@ def publish_activity(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
-    record = db.query(
-        TribeActivity,
-        UserProfile.tribe.label("creator_tribe")
-    ).outerjoin(UserProfile, UserProfile.user_id == TribeActivity.created_by).filter(
-        TribeActivity.id == activity_id
-    ).one_or_none()
-    if not record:
-        raise HTTPException(status_code=404, detail="活動不存在")
-    activity, creator_tribe = record
+    activity, creator_tribe = _get_activity_or_404(db, activity_id)
     _require_owner(activity, current_user_id)
 
     activity.is_published = payload.publish
