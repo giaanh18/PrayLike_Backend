@@ -13,7 +13,7 @@ from sqlalchemy.orm import aliased
 
 from database import get_db
 from dependencies import get_current_userid
-from models import TribeActivity, UserProfile, get_taipei_time
+from models import TribeActivity, UserProfile, utc_now
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/activities", tags=["Tribe Activities"])
@@ -245,7 +245,7 @@ async def create_activity(
         activity._creator_tribe = tribe
     # 新增即發布
     activity.is_published = True
-    activity.published_at = get_taipei_time()
+    activity.published_at = utc_now()
     try:
         db.add(activity)
         db.commit()
@@ -420,7 +420,7 @@ def publish_activity(
     _require_owner(activity, current_user_id)
 
     activity.is_published = payload.publish
-    activity.published_at = get_taipei_time() if payload.publish else activity.published_at
+    activity.published_at = utc_now() if payload.publish else activity.published_at
 
     try:
         db.add(activity)

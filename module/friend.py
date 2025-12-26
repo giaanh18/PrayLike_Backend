@@ -1,4 +1,3 @@
-from datetime import datetime
 from enum import Enum
 from typing import List, Literal, Optional
 
@@ -8,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_userid
-from models import FriendInvitation, UserFriend, UserProfile
+from models import FriendInvitation, UserFriend, UserProfile, format_as_taipei, utc_now
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api", tags=["Friends"])
@@ -233,7 +232,7 @@ def invite_friend(
     ).first()
     if reverse_pending:
         reverse_pending.status = InvitationStatus.ACCEPTED.value
-        reverse_pending.responded_at = datetime.utcnow()
+        reverse_pending.responded_at = utc_now()
         try:
             db.add(reverse_pending)
             _create_friendship(db, requester, target)
@@ -345,7 +344,7 @@ def respond_invite(
         raise HTTPException(status_code=403, detail="無權限回應此邀請")
 
     invite.status = InvitationStatus.ACCEPTED.value if payload.accept else InvitationStatus.DECLINED.value
-    invite.responded_at = datetime.utcnow()
+    invite.responded_at = utc_now()
     try:
         db.add(invite)
         if payload.accept:
@@ -404,7 +403,7 @@ def list_user_friends(
             "name": profile.name.strip() if profile and profile.name else None,
             "email": profile.email if profile else None,
             "tribe": int(profile.tribe) if profile and profile.tribe is not None else None,
-            "friend_since": created_at.strftime('%Y-%m-%d %H:%M:%S') if created_at else None
+            "friend_since": format_as_taipei(created_at),
         })
 
     return {

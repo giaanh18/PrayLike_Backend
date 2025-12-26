@@ -2,16 +2,8 @@ from sqlalchemy import (
     Column, Integer, String, DateTime, Text,
     UniqueConstraint, Index
 )
-from datetime import datetime
-from pytz import timezone
 from database import Base
-
-TZ = timezone('Asia/Taipei')
-
-
-def taipei_now():
-    # 存庫存本地時間（naive，與你現有 Post 欄位一致）
-    return datetime.now(TZ).replace(tzinfo=None)
+from models import format_as_taipei, utc_now
 
 
 class YCoinTransaction(Base):
@@ -23,7 +15,7 @@ class YCoinTransaction(Base):
     event_type = Column(String(20), nullable=False)  # 'post' | 'comment' | 'witness' | 'amen'
     source_docid = Column(String(255), nullable=True)  # 直接觸發的 docid（貼文/留言/見證）
     context_docid = Column(String(255), nullable=True)  # 場景 docid（留言放被留言的貼文 docid）
-    created_at = Column(DateTime, default=taipei_now, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
     meta = Column(Text, nullable=True)  # Optional JSON string / note
 
     # 兩條唯一鍵：
@@ -46,5 +38,5 @@ class YCoinTransaction(Base):
             "event_type": self.event_type,
             "source_docid": self.source_docid,
             "context_docid": self.context_docid,
-            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
+            "created_at": format_as_taipei(self.created_at),
         }

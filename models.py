@@ -1,20 +1,44 @@
 import json
 import uuid
+from typing import Optional
 from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index, Boolean, Date
 from database import Base
 from datetime import datetime, date
 from pytz import timezone, UTC
 
 # 建立台北時區
-TZ = timezone('Asia/Taipei')
+TAIPEI_TZ = timezone('Asia/Taipei')
+
+
+def utc_now() -> datetime:
+    """Return a naive UTC timestamp for storage."""
+    return datetime.utcnow()
+
+
+def to_taipei(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize a datetime to Asia/Taipei for presentation."""
+    if dt is None:
+        return None
+    source = dt
+    if source.tzinfo is None:
+        source = source.replace(tzinfo=UTC)
+    else:
+        source = source.astimezone(UTC)
+    return source.astimezone(TAIPEI_TZ)
+
+
+def format_as_taipei(dt: Optional[datetime]) -> Optional[str]:
+    localized = to_taipei(dt)
+    return localized.strftime('%Y-%m-%d %H:%M:%S') if localized else None
 
 
 def get_taipei_time():
-    return datetime.now(TZ).replace(tzinfo=None)
+    return to_taipei(utc_now())
 
 
 def get_taipei_date():
-    return get_taipei_time().date()
+    localized = get_taipei_time()
+    return localized.date() if localized else None
 
 
 def _generate_activity_id() -> str:
@@ -33,7 +57,7 @@ class Post(Base):
     docid = Column(String(255), nullable=True, unique=True)
     userid = Column(String(100), nullable=False)
     content = Column(Text, nullable=False)
-    datetime = Column(DateTime, default=get_taipei_time)
+    datetime = Column(DateTime, default=utc_now)
     title = Column(String(255), nullable=True)
     uuid = Column(String(255), nullable=True)
     parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
@@ -59,7 +83,7 @@ class Post(Base):
             "userid": self.userid,
             "content": self.content,
             "title": self.title,
-            "datetime": self.datetime.strftime('%Y-%m-%d %H:%M:%S') if self.datetime else None,
+            "datetime": format_as_taipei(self.datetime),
             "uuid": self.uuid,
             "parent_docid": self.parent_docid,
             "event": self._resolved_event(),
@@ -81,14 +105,14 @@ class PostAmen(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     post_docid = Column(String(255), ForeignKey("create_post.docid"), nullable=False, index=True)
     userid = Column(String(100), nullable=False, index=True)
-    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 
     def to_dict(self):
         return {
             "id": self.id,
             "post_docid": self.post_docid,
             "userid": self.userid,
-            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None
+            "created_at": format_as_taipei(self.created_at)
         }
 
 
@@ -100,8 +124,8 @@ class UserProfile(Base):
     name = Column(String(120), nullable=False)
     user_id = Column(String(120), nullable=False, unique=True, index=True)
     tribe = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
-    updated_at = Column(DateTime, default=get_taipei_time, onupdate=get_taipei_time, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
     def to_dict(self):
         return {
@@ -110,8 +134,8 @@ class UserProfile(Base):
             "name": self.name.strip() if self.name else None,
             "user_id": self.user_id.strip() if self.user_id else None,
             "tribe": int(self.tribe) if self.tribe is not None else None,
-            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
-            "updated_at": self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
+            "created_at": format_as_taipei(self.created_at),
+            "updated_at": format_as_taipei(self.updated_at),
         }
 
 
@@ -124,14 +148,14 @@ class UserFriend(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(String(120), nullable=False, index=True)
     friend_user_id = Column(String(120), nullable=False, index=True)
-    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 
     def to_dict(self):
         return {
             "id": self.id,
             "user_id": self.user_id,
             "friend_user_id": self.friend_user_id,
-            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
+            "created_at": format_as_taipei(self.created_at),
         }
 
 
@@ -143,7 +167,7 @@ class FriendInvitation(Base):
     target_user_id = Column(String(120), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="pending")  # pending/accepted/declined
     message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
     responded_at = Column(DateTime, nullable=True)
 
     def to_dict(self):
@@ -153,8 +177,8 @@ class FriendInvitation(Base):
             "target_user_id": self.target_user_id,
             "status": self.status,
             "message": self.message,
-            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
-            "responded_at": self.responded_at.strftime('%Y-%m-%d %H:%M:%S') if self.responded_at else None,
+            "created_at": format_as_taipei(self.created_at),
+            "responded_at": format_as_taipei(self.responded_at),
         }
 
 
@@ -175,8 +199,8 @@ class TribeActivity(Base):
     created_by = Column("creator_userid", String(120), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="draft")
     published_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=get_taipei_time, nullable=False)
-    updated_at = Column(DateTime, default=get_taipei_time, onupdate=get_taipei_time, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
     def _image_list(self):
         try:
@@ -216,9 +240,9 @@ class TribeActivity(Base):
             "tribe": int(getattr(self, "_creator_tribe", None)) if getattr(self, "_creator_tribe", None) is not None else None,
             "created_by": self.created_by,
             "is_published": bool(self.is_published),
-            "published_at": self.published_at.strftime('%Y-%m-%d %H:%M:%S') if self.published_at else None,
-            "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
-            "updated_at": self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
+            "published_at": format_as_taipei(self.published_at),
+            "created_at": format_as_taipei(self.created_at),
+            "updated_at": format_as_taipei(self.updated_at),
         }
 
 
