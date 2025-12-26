@@ -13,6 +13,10 @@ def get_taipei_time():
     return datetime.now(TZ).replace(tzinfo=None)
 
 
+def get_taipei_date():
+    return get_taipei_time().date()
+
+
 def _generate_activity_id() -> str:
     return str(uuid.uuid4())
 
@@ -216,3 +220,15 @@ class TribeActivity(Base):
             "created_at": self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None,
             "updated_at": self.updated_at.strftime('%Y-%m-%d %H:%M:%S') if self.updated_at else None,
         }
+
+
+class AIChatUsage(Base):
+    __tablename__ = "ai_chat_usage"
+    __table_args__ = (
+        UniqueConstraint("user_id", "usage_date", name="uq_ai_chat_usage_user_date"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(120), nullable=False, index=True)
+    usage_date = Column(Date, nullable=False, index=True, default=get_taipei_date)
+    used_count = Column(Integer, nullable=False, default=0)

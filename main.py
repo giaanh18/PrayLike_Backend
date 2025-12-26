@@ -11,6 +11,7 @@ from module.friend import router as friend_router
 from routers.interactions import router as interactions_router
 from routers.activities import router as activities_router
 from routers.posts import router as posts_router
+from routers.ai import router as ai_router
 
 # 允許的前端來源（逗號分隔），避免使用 * 搭配 credentials
 allowed_origins = os.getenv(
@@ -47,6 +48,7 @@ app.include_router(interactions_router)
 app.include_router(ycoin_router)
 app.include_router(friend_router)
 app.include_router(activities_router)
+app.include_router(ai_router)
 register_auth(app)
 
 

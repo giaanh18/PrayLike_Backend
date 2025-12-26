@@ -50,6 +50,12 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
 ## 環境變數
 - `POSTS_DB_PATH`：自訂 SQLite 檔案路徑；相對路徑會以專案根目錄為基準。
 - `POSTS_DB_FALLBACK_DIR`：當原始路徑無法寫入時，用來存放備援資料庫的目錄（預設為系統暫存目錄下的 `amen_api/`）。
+- `AI_PROVIDER`：預設 AI 供應商（openai/azure/gemini/claude 或 openai-compatible）。
+- `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`：OpenAI 或相容服務設定（亦可用 `AI_COMPAT_BASE_URL`、`AI_COMPAT_API_KEY`、`AI_COMPAT_MODEL` 指向相容端點）。
+- `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_DEPLOYMENT` / `AZURE_OPENAI_API_KEY`：Azure OpenAI 設定（可選 `AZURE_OPENAI_MODEL`、`AZURE_OPENAI_API_VERSION`）。
+- `GEMINI_API_KEY` / `GEMINI_BASE_URL` / `GEMINI_MODEL`：Gemini 設定。
+- `CLAUDE_API_KEY` / `CLAUDE_BASE_URL` / `CLAUDE_MODEL`：Claude 設定。
+- `AI_SYSTEM_PROMPT`：自訂 AI 預設 system prompt（未提供 system message 時會自動套用）。
 
 ## 資料庫說明
 - 預設使用 `posts.db`；若有敏感資料，請勿將該檔案提交至版控。
@@ -92,6 +98,17 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
 - 查詢分頁貼文：
   ```bash
   curl 'http://localhost:8080/api/page?page=1&limit=10&event=post'
+  ```
+- AI 詢答（支援 openai/azure/gemini/claude 及 openai 相容端點）：
+  ```bash
+  curl -X POST http://localhost:8080/api/ai/chat \
+    -H 'Content-Type: application/json' \
+    -d '{
+      "messages": [
+        {"role": "system", "content": "你是一位禱告小幫手"},
+        {"role": "user", "content": "今天的禱告重點是什麼？"}
+      ]
+    }'
   ```
 
 ## Auth 相關端點
