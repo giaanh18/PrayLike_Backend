@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 
 from fastapi import FastAPI
@@ -13,12 +15,50 @@ from routers.activities import router as activities_router
 from routers.posts import router as posts_router
 from routers.ai import router as ai_router
 
+DEFAULT_ALLOWED_ORIGINS = ["https://pray.yalinelena.church"]
+
+
+def parse_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_allowed_origins(raw_origins: str | None) -> list[str]:
+    """
+    Parse CORS_ALLOWED_ORIGINS from env; accepts JSON lists or comma-separated strings.
+    Falls back to DEFAULT_ALLOWED_ORIGINS when input is empty or invalid.
+    """
+    if raw_origins is None or not raw_origins.strip():
+        return DEFAULT_ALLOWED_ORIGINS
+
+    origins: list[str] = []
+    try:
+        loaded = json.loads(raw_origins)
+        if isinstance(loaded, list):
+            origins = [str(origin).strip() for origin in loaded if str(origin).strip()]
+    except json.JSONDecodeError:
+        pass
+
+    if not origins:
+        origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+
+    if not origins:
+        logging.warning(
+            "CORS_ALLOWED_ORIGINS is empty or invalid; using default allowed origins."
+        )
+        return DEFAULT_ALLOWED_ORIGINS
+
+    return origins
+
 # 允許的前端來源（逗號分隔），避免使用 * 搭配 credentials
-allowed_origins = os.getenv(
-    "CORS_ALLOWED_ORIGINS",
-    "https://pray.yalinelena.church",
-).split(",")
-allowed_origins = [origin.strip() for origin in allowed_origins if origin.strip()]
+allowed_origins = parse_allowed_origins(os.getenv("CORS_ALLOWED_ORIGINS"))
+allow_credentials = parse_bool(os.getenv("CORS_ALLOW_CREDENTIALS"), True)
+
+if "*" in allowed_origins and allow_credentials:
+    raise ValueError(
+        "Invalid CORS configuration: allow_credentials=True cannot be used with '*' in allow_origins."
+    )
 
 # 建立資料表
 create_tables()
@@ -31,7 +71,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=True,
+    allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"]
 )
