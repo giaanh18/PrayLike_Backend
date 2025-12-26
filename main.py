@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from database import create_tables
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from ycoin.ycoin_router import router as ycoin_router
 from module.auth import register_auth
 from module.friend import router as friend_router
@@ -33,6 +34,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"]
 )
+
+# 靜態檔案：提供 uploads 目錄給前端讀取圖片
+uploads_dir = os.path.join(os.path.dirname(__file__), "uploads")
+if not os.path.exists(uploads_dir):
+    os.makedirs(uploads_dir, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
+
 # 包含 API 路由
 app.include_router(posts_router)
 app.include_router(interactions_router)

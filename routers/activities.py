@@ -217,6 +217,8 @@ async def create_activity(
         description=data.description,
         created_by=current_user_id
     )
+    if not getattr(activity, "activity_id", None):
+        activity.activity_id = str(uuid.uuid4())
     activity.set_images(all_images)
     if tribe is not None:
         activity._creator_tribe = tribe

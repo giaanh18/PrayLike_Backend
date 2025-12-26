@@ -9,3 +9,4 @@ posts.db
 /posts.db-shm
 /posts.db-wal
 /.env
+/uploads

@@ -1,4 +1,5 @@
 import json
+import uuid
 from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index, Boolean, Date
 from database import Base
 from datetime import datetime, date
@@ -10,6 +11,10 @@ TZ = timezone('Asia/Taipei')
 
 def get_taipei_time():
     return datetime.now(TZ).replace(tzinfo=None)
+
+
+def _generate_activity_id() -> str:
+    return str(uuid.uuid4())
 
 
 class Post(Base):
@@ -156,7 +161,7 @@ class TribeActivity(Base):
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    activity_id = Column(String(36), nullable=True, index=True)
+    activity_id = Column(String(36), nullable=False, index=True, default=_generate_activity_id)
     title = Column("name", String(200), nullable=False)
     location = Column(String(200), nullable=False)
     event_date = Column(Date, nullable=False)
