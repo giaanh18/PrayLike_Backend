@@ -6,8 +6,8 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
 - 貼文支援分類與自動產生的 `docid`，便於前後端溝通。
 - 以 `docid` 連結留言與見證，確保資料關聯一致。
 - 分頁查詢可依使用者、事件類型、分類進行濾選。
-- 啟動時自動建立資料表，並對舊版資料庫補齊新增欄位。
-- 讀寫權限保護：當版本庫為唯讀狀態時，自動將 SQLite 複製到可寫位置。
+- 以 Alembic 版本化資料庫 schema，模型變更可自動產生遷移腳本。
+- 預設 SQLite，本機/雲端皆可透過 `DATABASE_URL` 切換其他資料庫。
 
 ## 專案結構
 - `main.py`：啟動 FastAPI、設定 CORS、掛載路由。
@@ -35,7 +35,11 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
    ```bash
    pip install fastapi uvicorn sqlalchemy pytz
    ```
-3. 首次執行會自動建立 `posts.db`。若需要重置資料，只要刪除該檔案即可重新生成。
+3. 套用資料庫遷移：
+   ```bash
+   uv run alembic upgrade head
+   ```
+   若使用非預設的 SQLite，請先設定 `DATABASE_URL`。
 
 ## 執行服務
 - 開發模式（自動重新載入）：
@@ -59,8 +63,9 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
 
 ## 資料庫說明
 - 預設使用 `posts.db`；若有敏感資料，請勿將該檔案提交至版控。
-- 更新 schema 時記得調整 `models.py`；`database.py` 的啟動流程會自動建立表與新增可為空欄位。
-- 欲改用其他資料庫（如 Postgres），請調整 `database.py` 中的 `DATABASE_URL` 並移除 SQLite 專用的 `connect_args`。
+- 變更 schema 時先更新 ORM 模型，再執行 `uv run alembic revision --autogenerate -m "<message>"` 產生遷移，最後 `uv run alembic upgrade head` 套用。
+- Alembic 指令會載入環境變數；至少需提供 `DATABASE_URL`、`JWT_SECRET`、`REFRESH_PEPPER`、`OTP_PEPPER`（可放 `.env`，或在命令前加上臨時值）。
+- 欲改用其他資料庫（如 Postgres），直接調整 `.env` 中的 `DATABASE_URL`；SQLite 專用的 `connect_args` 只會在 URL 以 `sqlite` 開頭時自動套用。
 
 ## API 快速上手
 所有端點皆以 `/api` 為前綴。

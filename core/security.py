@@ -13,7 +13,7 @@ from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String
 from sqlalchemy.orm import Session
 
 from config import settings
-from database import Base, engine
+from database import Base
 
 # -------- Route A (JWT + Refresh Token) settings --------
 ACCESS_TOKEN_MINUTES = settings.access_token_minutes  # 0 代表不設定 exp
@@ -119,10 +119,6 @@ class RefreshToken(Base):
         Index("ix_refresh_subject", "subject"),
         Index("ix_refresh_expires_at", "expires_at"),
     )
-
-
-# 確保資料表存在（使用者可能未呼叫 create_tables）
-Base.metadata.create_all(bind=engine)
 
 
 # -------------------- JWT (access) 與 Refresh 發行/驗證 --------------------
