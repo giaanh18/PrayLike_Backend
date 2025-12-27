@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import UserProfile
-from module.auth import bearer, get_current_subject
+from core.security import bearer, get_current_subject
 
 
 def _optional_subject(

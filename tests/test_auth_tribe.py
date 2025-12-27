@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from database import Base  # noqa: E402
 from models import UserProfile  # noqa: E402
-import module.auth as auth  # noqa: E402
+import routers.auth as auth  # noqa: E402
 
 
 def _build_memory_session():

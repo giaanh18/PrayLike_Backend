@@ -8,7 +8,7 @@ import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from ycoin.ycoin_router import router as ycoin_router
-from module.auth import register_auth
+from routers.auth import register_auth
 from module.friend import router as friend_router
 from routers.interactions import router as interactions_router
 from routers.activities import router as activities_router

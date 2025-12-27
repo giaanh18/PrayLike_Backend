@@ -1,0 +1,767 @@
+"""Auth router composed of OAuth, profile, and OTP flows."""
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from urllib.parse import urljoin, urlparse
+from uuid import uuid4
+
+import jwt
+import requests
+import structlog
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, EmailStr, Field, validator
+from redis import Redis
+from starlette.middleware.sessions import SessionMiddleware
+
+from core.security import (
+    COOKIE_ACCESS_NAME,
+    COOKIE_REFRESH_NAME,
+    EXTERNAL_BASE_URL,
+    JWT_ISSUER,
+    JWT_SECRET,
+    bearer,
+    clear_auth_cookies,
+    get_current_subject,
+    mint_token_pair,
+    session_settings,
+    set_access_cookie,
+    set_refresh_cookie,
+    sign_access_jwt,
+    sign_jwt,
+    verify_and_rotate_refresh,
+    revoke_refresh_by_raw,
+)
+from database import SessionLocal
+from models import UserProfile
+from services.email import send_email
+from services.oauth import AppleProviderConfig, oauth_logger, registry
+
+try:
+    from dotenv import load_dotenv  # type: ignore
+except ImportError:  # pragma: no cover - optional dependency
+    load_dotenv = None
+
+if load_dotenv:
+    load_dotenv()
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
+)
+otp_logger = structlog.get_logger("auth-otp")
+
+auth_router = APIRouter(prefix="/auth", tags=["Auth"])
+
+
+def _normalize_email(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    candidate = value.strip().lower()
+    return candidate or None
+
+
+def _email_from_user_payload(user_payload: Any) -> Optional[str]:
+    if isinstance(user_payload, dict):
+        email_val = user_payload.get("email")
+        if isinstance(email_val, str):
+            return _normalize_email(email_val)
+    return None
+
+
+def _normalize_user_id(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    candidate = value.strip()
+    return candidate or None
+
+
+def _is_user_id_taken(
+    db, user_id: Optional[str], exclude_email: Optional[str] = None
+) -> bool:
+    normalized_id = _normalize_user_id(user_id)
+    if not normalized_id:
+        return False
+    query = db.query(UserProfile).filter(UserProfile.user_id == normalized_id)
+    if exclude_email:
+        query = query.filter(UserProfile.email != exclude_email)
+    return query.first() is not None
+
+
+def _resolve_first_login(db, email: Optional[str]) -> bool:
+    normalized = _normalize_email(email)
+    if not normalized:
+        return False
+    profile = db.query(UserProfile).filter(UserProfile.email == normalized).one_or_none()
+    if profile is None:
+        return True
+    if not _normalize_user_id(profile.user_id):
+        return True
+    if not profile.name or not profile.name.strip():
+        return True
+    return False
+
+
+def _load_profile(db, email: Optional[str]) -> Optional[UserProfile]:
+    normalized = _normalize_email(email)
+    if not normalized:
+        return None
+    return db.query(UserProfile).filter(UserProfile.email == normalized).one_or_none()
+
+
+def _session_first_login(request: Request, user_payload: Any) -> bool:
+    cached = request.session.get("first_login")
+    if cached is not None:
+        return bool(cached)
+    email = _email_from_user_payload(user_payload)
+    if not email:
+        return False
+    db = SessionLocal()
+    try:
+        return _resolve_first_login(db, email)
+    finally:
+        db.close()
+
+
+TRIBE_LABELS: Dict[int, str] = {
+    1: "Judah",
+    2: "Reuben",
+    3: "Gad",
+    4: "Asher",
+    5: "Naphtali",
+    6: "Manasseh",
+    7: "Simeon",
+    8: "Levi",
+    9: "Issachar",
+    10: "Zebulun",
+    11: "Joseph",
+    12: "Benjamin)",
+}
+
+TRIBE_OPTIONS: List[Dict[str, object]] = [
+    {"code": code, "label": label} for code, label in TRIBE_LABELS.items()
+]
+
+
+def _sanitize_redirect_target(target: Optional[str]) -> Optional[str]:
+    if not target:
+        return None
+    candidate = target.strip()
+    if not candidate:
+        return None
+    parsed = urlparse(candidate)
+    if parsed.scheme or parsed.netloc:
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"}:
+            return None
+        if not parsed.netloc:
+            return None
+        return candidate
+    if not candidate.startswith("/"):
+        candidate = "/" + candidate
+    return candidate
+
+
+REDIRECT_SESSION_KEY = "redirect_to"
+DEFAULT_REDIRECT_TARGET = _sanitize_redirect_target(
+    os.getenv("AUTH_SUCCESS_REDIRECT_URL")
+)
+if DEFAULT_REDIRECT_TARGET is None:
+    DEFAULT_REDIRECT_TARGET = "/"
+
+
+def _build_redirect_url(request: Request, target: str) -> str:
+    if target.startswith("http://") or target.startswith("https://"):
+        return target
+    base = EXTERNAL_BASE_URL.rstrip("/") + "/" if EXTERNAL_BASE_URL else str(request.base_url)
+    return urljoin(base, target.lstrip("/"))
+
+
+def _resolve_redirect_url(request: Request, target: Optional[str]) -> str:
+    sanitized = _sanitize_redirect_target(target)
+    if sanitized:
+        return _build_redirect_url(request, sanitized)
+    return _build_redirect_url(request, DEFAULT_REDIRECT_TARGET)
+
+
+def register_auth(app: FastAPI) -> None:
+    """Attach session middleware (if missing) and include auth routes."""
+    has_session_middleware = any(
+        m.cls is SessionMiddleware for m in app.user_middleware
+    )
+    if not has_session_middleware:
+        app.add_middleware(
+            SessionMiddleware, secret_key=os.environ.get("SESSION_SECRET") or secrets.token_hex(32), **session_settings
+        )
+    app.include_router(auth_router)
+
+
+def build_external_url(request: Request, route_name: str, **params: str) -> str:
+    if EXTERNAL_BASE_URL:
+        path = request.app.url_path_for(route_name, **params)
+        return urljoin(EXTERNAL_BASE_URL.rstrip("/") + "/", path.lstrip("/"))
+    return str(request.app.url_path_for(route_name, **params))
+
+
+@auth_router.get("/providers")
+async def providers():
+    return registry.configured_providers()
+
+
+@auth_router.get("/session")
+async def session_info(request: Request):
+    user = request.session.get("user")
+    if not user:
+        return {"authenticated": False, "first_login": False}
+    first_login = _session_first_login(request, user)
+    stored_profile = None
+    if not first_login:
+        email = _email_from_user_payload(user)
+        if email:
+            db = SessionLocal()
+            try:
+                profile_obj = _load_profile(db, email)
+                if profile_obj:
+                    stored_profile = profile_obj.to_dict()
+            finally:
+                db.close()
+    return {
+        "authenticated": True,
+        "provider": request.session.get("provider"),
+        "profile": user,
+        "first_login": first_login,
+        "account": stored_profile,
+    }
+
+
+def _require_authenticated_email(request: Request) -> str:
+    user = request.session.get("user")
+    email = _email_from_user_payload(user)
+    if email:
+        return email
+
+    # Fallback for token-based clients without session data (e.g., mobile app)
+    token = None
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        token = request.cookies.get(COOKIE_ACCESS_NAME)
+    if token:
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"], issuer=JWT_ISSUER)
+            sub = payload.get("sub")
+            normalized = _normalize_email(sub)
+            if normalized:
+                return normalized
+        except Exception:
+            pass
+
+    raise HTTPException(status_code=401, detail={"error": "unauthorized"})
+
+
+class ProfileUpsertBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    user_id: str = Field(..., min_length=1, max_length=120)
+
+
+class TribeSelectBody(BaseModel):
+    tribe: int = Field(..., ge=1, le=12, description="選擇的支派編號 (1-12)")
+
+    @validator("tribe")
+    def validate_tribe(cls, value: int) -> int:
+        if value not in TRIBE_LABELS:
+            raise ValueError("invalid_tribe")
+        return value
+
+
+class DeleteAccountBody(BaseModel):
+    confirm: bool = Field(
+        ...,
+        description="Set to true to delete the signed-in account and clear the session.",
+    )
+
+
+@auth_router.get("/profile")
+async def get_profile(request: Request):
+    email = _require_authenticated_email(request)
+    db = SessionLocal()
+    try:
+        profile_obj = _load_profile(db, email)
+        profile_data = profile_obj.to_dict() if profile_obj else None
+    finally:
+        db.close()
+    return {"ok": True, "profile": profile_data}
+
+
+@auth_router.get("/profile/tribes")
+async def list_tribes():
+    return {"ok": True, "tribes": TRIBE_OPTIONS}
+
+
+@auth_router.get("/profile/check-user-id")
+async def check_user_id(user_id: str = Query(..., min_length=1, max_length=120)):
+    candidate = _normalize_user_id(user_id)
+    if not candidate:
+        raise HTTPException(status_code=400, detail={"error": "invalid_user_id"})
+    db = SessionLocal()
+    try:
+        taken = _is_user_id_taken(db, candidate)
+    finally:
+        db.close()
+    return {"ok": True, "exists": taken}
+
+
+@auth_router.post("/profile")
+async def upsert_profile(body: ProfileUpsertBody, request: Request):
+    email = _require_authenticated_email(request)
+    name = body.name.strip()
+    user_id = _normalize_user_id(body.user_id)
+    if not name:
+        raise HTTPException(status_code=400, detail={"error": "invalid_name"})
+    if not user_id:
+        raise HTTPException(status_code=400, detail={"error": "invalid_user_id"})
+    db = SessionLocal()
+    try:
+        profile_obj = _load_profile(db, email)
+        if _is_user_id_taken(db, user_id, exclude_email=email if profile_obj else None):
+            raise HTTPException(status_code=409, detail={"error": "user_id_taken"})
+        if profile_obj is None:
+            profile_obj = UserProfile(email=email, name=name, user_id=user_id)
+            db.add(profile_obj)
+        else:
+            profile_obj.name = name
+            profile_obj.user_id = user_id
+            db.add(profile_obj)
+        db.commit()
+        db.refresh(profile_obj)
+        profile_data = profile_obj.to_dict()
+    finally:
+        db.close()
+    stored_user = request.session.get("user") or {}
+    if isinstance(stored_user, dict):
+        stored_user.setdefault("email", email)
+        stored_user["name"] = name
+        stored_user["user_id"] = user_id
+        request.session["user"] = stored_user
+    request.session["first_login"] = False
+    return {"ok": True, "profile": profile_data}
+
+
+@auth_router.post("/profile/tribe")
+async def select_tribe(body: TribeSelectBody, request: Request):
+    email = _require_authenticated_email(request)
+    db = SessionLocal()
+    try:
+        profile_obj = _load_profile(db, email)
+        if profile_obj is None:
+            raise HTTPException(status_code=404, detail={"error": "profile_not_found"})
+        if profile_obj.tribe:
+            raise HTTPException(status_code=409, detail={"error": "tribe_already_selected"})
+        profile_obj.tribe = body.tribe
+        db.add(profile_obj)
+        db.commit()
+        db.refresh(profile_obj)
+        profile_data = profile_obj.to_dict()
+    finally:
+        db.close()
+    stored_user = request.session.get("user") or {}
+    if isinstance(stored_user, dict):
+        stored_user.setdefault("email", email)
+        stored_user["tribe"] = body.tribe
+        request.session["user"] = stored_user
+    return {"ok": True, "profile": profile_data}
+
+
+@auth_router.delete("/account")
+async def delete_account(request: Request, body: DeleteAccountBody):
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400, detail={"error": "confirmation_required"}
+        )
+    email = _require_authenticated_email(request)
+    db = SessionLocal()
+    message = "Account already removed."
+    deleted = False
+    try:
+        profile_obj = _load_profile(db, email)
+        if profile_obj is not None:
+            db.delete(profile_obj)
+            db.commit()
+            deleted = True
+            message = "Account deleted and session cleared."
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail={"error": "delete_failed", "message": str(exc)}
+        )
+    finally:
+        db.close()
+    request.session.clear()
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "message": message,
+    }
+
+
+@auth_router.get("/{provider}/login")
+async def start_login(
+    provider: str, request: Request, redirect_to: Optional[str] = None
+):
+    provider_cfg = registry.get(provider)
+    if provider_cfg is None:
+        raise HTTPException(
+            status_code=404, detail={"error": f"Unsupported provider '{provider}'"}
+        )
+    if not provider_cfg.is_configured():
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": f"Provider '{provider}' is not configured",
+                "missing_env": provider_cfg.missing_env(),
+            },
+        )
+
+    redirect_target = _sanitize_redirect_target(redirect_to)
+    if redirect_target:
+        request.session[REDIRECT_SESSION_KEY] = redirect_target
+    else:
+        request.session.pop(REDIRECT_SESSION_KEY, None)
+
+    state = secrets.token_urlsafe(16)
+    request.session["oauth_state"] = state
+    request.session["provider"] = provider
+    redirect_uri = build_external_url(request, "oauth_callback", provider=provider)
+    authorize_url = provider_cfg.build_authorize_url(state, redirect_uri)
+    oauth_logger.info(
+        "Starting OAuth login",
+        extra={"provider": provider, "redirect_uri": redirect_uri},
+    )
+    return RedirectResponse(authorize_url)
+
+
+async def _handle_oauth_callback(provider: str, request: Request):
+    provider_cfg = registry.get(provider)
+    if provider_cfg is None:
+        raise HTTPException(
+            status_code=404, detail={"error": f"Unsupported provider '{provider}'"}
+        )
+
+    if request.method == "POST":
+        params = await request.form()
+    else:
+        params = request.query_params
+
+    expected_state = request.session.get("oauth_state")
+    state = params.get("state")
+    if not expected_state or state != expected_state:
+        raise HTTPException(
+            status_code=400, detail={"error": "Invalid state parameter"}
+        )
+
+    error = params.get("error")
+    if error:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": error,
+                "description": params.get("error_description"),
+            },
+        )
+
+    code = params.get("code")
+    if not code:
+        raise HTTPException(
+            status_code=400, detail={"error": "Missing authorization code"}
+        )
+
+    raw_user_payload: Optional[str] = None
+    if provider == AppleProviderConfig.name:
+        raw_user_payload = params.get("user")
+
+    redirect_uri = build_external_url(request, "oauth_callback", provider=provider)
+    oauth_logger.info(
+        "Handling OAuth callback", extra={"provider": provider, "has_code": True}
+    )
+    first_login = False
+    try:
+        tokens = provider_cfg.exchange_code_for_tokens(str(code), redirect_uri)
+        if raw_user_payload:
+            tokens["_apple_raw_user"] = raw_user_payload
+        userinfo = provider_cfg.fetch_userinfo(tokens)
+        # 取用戶識別（優先 email，否則使用 provider 的 sub/id）
+        subject = None
+        if isinstance(userinfo, dict):
+            subject = userinfo.get("email") or userinfo.get("sub") or userinfo.get("id")
+        if not subject:
+            subject = f"{provider}:{uuid4().hex}"
+
+        # 發 access/refresh 並以 HttpOnly Cookie 回應（Route A）
+        db = SessionLocal()
+        try:
+            access_token, refresh_token = mint_token_pair(db, str(subject))
+            login_email = _email_from_user_payload(userinfo)
+            if login_email is None and isinstance(subject, str):
+                login_email = _normalize_email(subject)
+            first_login = _resolve_first_login(db, login_email)
+        finally:
+            db.close()
+    except requests.HTTPError as http_error:
+        detail_payload: Dict[str, str] = {
+            "error": "Provider request failed",
+            "details": str(http_error),
+        }
+        if http_error.response is not None:
+            try:
+                detail_payload["provider_response"] = http_error.response.json()
+            except ValueError:
+                detail_payload["provider_response"] = http_error.response.text
+        oauth_logger.error(
+            "Provider HTTP error", extra={"provider": provider, **detail_payload}
+        )
+        return JSONResponse(status_code=502, content=detail_payload)
+    except Exception as exc:  # pragma: no cover
+        oauth_logger.exception("OAuth flow failed", extra={"provider": provider})
+        return JSONResponse(
+            status_code=500, content={"error": "OAuth flow failed", "details": str(exc)}
+        )
+
+    request.session["user"] = userinfo
+    request.session["tokens"] = {
+        k: v for k, v in tokens.items() if k != "access_token" and not k.startswith("_")
+    }
+    oauth_logger.info(
+        "OAuth success",
+        extra={"provider": provider, "user_keys": list(userinfo.keys())},
+    )
+    redirect_target = request.session.pop(REDIRECT_SESSION_KEY, None)
+    redirect_url = _resolve_redirect_url(request, redirect_target)
+    resp = RedirectResponse(redirect_url, status_code=303)
+    set_access_cookie(resp, access_token)
+    set_refresh_cookie(resp, refresh_token)
+    request.session["first_login"] = first_login
+    return resp
+
+
+@auth_router.get("/{provider}/callback", name="oauth_callback")
+async def oauth_callback_get(provider: str, request: Request):
+    return await _handle_oauth_callback(provider, request)
+
+
+@auth_router.post("/{provider}/callback", name="oauth_callback_post")
+async def oauth_callback_post(provider: str, request: Request):
+    return await _handle_oauth_callback(provider, request)
+
+
+@auth_router.post("/refresh")
+async def refresh_token(request: Request):
+    # 從 Cookie 取 refresh token
+    rt = request.cookies.get(COOKIE_REFRESH_NAME)
+    if not rt:
+        raise HTTPException(status_code=401, detail={"error": "missing_refresh"})
+    db = SessionLocal()
+    try:
+        # 可選：若你維持 session 中有 user/email，可做 subject_hint 強化
+        subject_hint = None
+        sess_user = request.session.get("user")
+        if isinstance(sess_user, dict):
+            subject_hint = sess_user.get("email") or sess_user.get("sub") or sess_user.get("id")
+        at, new_rt = verify_and_rotate_refresh(db, rt, subject_hint=subject_hint)
+    finally:
+        db.close()
+    resp = JSONResponse({"ok": True, "authenticated": True, "app_token": at})
+    set_access_cookie(resp, at)
+    set_refresh_cookie(resp, new_rt)
+    return resp
+
+
+@auth_router.post("/logout")
+async def logout(request: Request):
+    # 撤銷 refresh token
+    rt = request.cookies.get(COOKIE_REFRESH_NAME)
+    db = SessionLocal()
+    try:
+        revoke_refresh_by_raw(db, rt)
+    finally:
+        db.close()
+
+    request.session.clear()
+    resp = JSONResponse({"ok": True})
+    clear_auth_cookies(resp)
+    return resp
+
+
+# -------------------- OTP endpoints --------------------
+
+
+OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "300"))
+OTP_LENGTH = int(os.getenv("OTP_LENGTH", "6"))
+OTP_DAILY_LIMIT = int(os.getenv("OTP_DAILY_LIMIT", "10"))
+OTP_REQUEST_COOLDOWN_SECONDS = int(os.getenv("OTP_REQUEST_COOLDOWN_SECONDS", "60"))
+OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
+OTP_PEPPER = os.getenv("OTP_PEPPER", "dev-pepper").encode("utf-8")
+
+redis = Redis(host="localhost", port=6379, db=0, decode_responses=True)
+
+
+def email_key(email: str) -> str:
+    norm = email.strip().lower().encode("utf-8")
+    return hashlib.sha256(norm).hexdigest()
+
+
+def otp_key(h: str) -> str:
+    return f"otp:{h}"
+
+
+def attempts_key(h: str) -> str:
+    return f"otp:attempts:{h}"
+
+
+def throttle_key(h: str) -> str:
+    return f"otp:throttle:req:{h}"
+
+
+def daily_key(h: str) -> str:
+    day = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d")
+    return f"otp:daily:{h}:{day}"
+
+
+def gen_otp(n: int) -> str:
+    # 以密碼學安全隨機數產生固定長度數字 OTP（避免 leading zero 被截斷）
+    return "".join(str(secrets.randbelow(10)) for _ in range(n))
+
+
+def otp_digest(email: str, code: str) -> str:
+    # 綁定 email，避免離線撞碼；lowercase 保持一致
+    msg = f"{email.strip().lower()}|{code.strip()}".encode("utf-8")
+    return hmac.new(OTP_PEPPER, msg, hashlib.sha256).hexdigest()
+
+
+def consteq(a: str, b: str) -> bool:
+    return hmac.compare_digest(a, b)
+
+
+class OTPRequestBody(BaseModel):
+    email: EmailStr
+
+
+class OTPVerifyBody(BaseModel):
+    email: EmailStr
+    code: str
+
+
+@auth_router.post("/otp/request")
+async def request_otp(body: OTPRequestBody):
+    email = body.email.strip().lower()
+    h = email_key(email)
+
+    if redis.exists(throttle_key(h)):
+        return {"ok": True}  # 模糊回應
+
+    dk = daily_key(h)
+    count = int(redis.get(dk) or 0)
+    if count >= OTP_DAILY_LIMIT:
+        return {"ok": True}  # 模糊回應
+
+    code = gen_otp(OTP_LENGTH)
+    digest = otp_digest(email, code)
+
+    redis.setex(otp_key(h), OTP_TTL_SECONDS, digest)
+    redis.setex(attempts_key(h), OTP_TTL_SECONDS, 0)
+    redis.setex(throttle_key(h), OTP_REQUEST_COOLDOWN_SECONDS, 1)
+
+    if not redis.exists(dk):
+        redis.setex(dk, 24 * 3600, 1)
+    else:
+        redis.incr(dk)
+
+    subject = "[Pray Like Incense] Your OTP Code"
+    text = (
+        f"Your OTP code is: {code}\n"
+        f"It expires in {OTP_TTL_SECONDS // 60} minutes.\n"
+        "If you did not request this, you can ignore this email."
+    )
+    html = f"""\
+<html>
+  <body style="font-family: Arial, sans-serif; color: #1a1a1a;">
+    <p>Your OTP code is: <strong style="font-size: 24px; letter-spacing: 4px;">{code}</strong></p>
+    <p>It expires in {OTP_TTL_SECONDS // 60} minutes.</p>
+    <p>If you did not request this, you can ignore this email.</p>
+  </body>
+</html>
+"""
+    try:
+        await send_email(email, subject, text, html=html)
+        otp_logger.info("otp_sent", email=email)
+    except Exception:  # pragma: no cover - best effort logging
+        otp_logger.warning("otp_send_issue", email=email)
+
+    return {"ok": True}
+
+
+@auth_router.post("/otp/verify")
+async def verify_otp(body: OTPVerifyBody, request: Request):
+    email = body.email.strip().lower()
+    code = body.code.strip()
+    h = email_key(email)
+
+    hashed = redis.get(otp_key(h))
+    if not hashed:
+        return {"ok": False}
+
+    ak = attempts_key(h)
+    attempts = int(redis.get(ak) or 0)
+    if attempts >= OTP_MAX_ATTEMPTS:
+        return {"ok": False}
+
+    ok = consteq(otp_digest(email, code), hashed)
+
+    redis.incr(ak)
+
+    if not ok:
+        return {"ok": False}
+
+    redis.delete(otp_key(h))
+    redis.delete(ak)
+
+    # Route A：發 access/refresh token 並設 HttpOnly Cookie
+    db = SessionLocal()
+    first_login = False
+    try:
+        access_token, refresh_token = mint_token_pair(db, email)
+        first_login = _resolve_first_login(db, email)
+    finally:
+        db.close()
+
+    otp_logger.info("otp_verified", email=email)
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "authenticated": True,
+            "app_token": access_token,
+            "first_login": first_login,
+        }
+    )
+    set_access_cookie(resp, access_token)
+    set_refresh_cookie(resp, refresh_token)
+    request.session["user"] = {"email": email}
+    request.session["provider"] = request.session.get("provider") or "otp"
+    request.session["first_login"] = first_login
+    return resp
+
+
+__all__ = [
+    "auth_router",
+    "register_auth",
+    "build_external_url",
+    "get_current_subject",
+    "bearer",
+    "sign_access_jwt",
+    "sign_jwt",
+]
