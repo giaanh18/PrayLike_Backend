@@ -2,7 +2,6 @@
 
 import hashlib
 import hmac
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 from uuid import uuid4
@@ -13,29 +12,22 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String
 from sqlalchemy.orm import Session
 
+from config import settings
 from database import Base, engine
 
-try:
-    from dotenv import load_dotenv  # type: ignore
-except ImportError:  # pragma: no cover - optional dependency
-    load_dotenv = None
-
-if load_dotenv:
-    load_dotenv()
-
 # -------- Route A (JWT + Refresh Token) settings --------
-ACCESS_TOKEN_MINUTES = int(os.getenv("ACCESS_TOKEN_MINUTES", "0"))  # 0 代表不設定 exp
-REFRESH_TOKEN_DAYS = int(os.getenv("REFRESH_TOKEN_DAYS", "0"))  # 0 代表不過期
-SESSION_PERSISTENT_DAYS = int(os.getenv("SESSION_PERSISTENT_DAYS", "3650"))
-COOKIE_ACCESS_NAME = os.getenv("COOKIE_ACCESS_NAME", "app_at")
-COOKIE_REFRESH_NAME = os.getenv("COOKIE_REFRESH_NAME", "app_rt")
-COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN")  # 可選，跨子網域時設定
-REFRESH_PEPPER = os.getenv("REFRESH_PEPPER", "dev-refresh-pepper").encode("utf-8")
+ACCESS_TOKEN_MINUTES = settings.access_token_minutes  # 0 代表不設定 exp
+REFRESH_TOKEN_DAYS = settings.refresh_token_days  # 0 代表不過期
+SESSION_PERSISTENT_DAYS = settings.session_persistent_days
+COOKIE_ACCESS_NAME = settings.cookie_access_name
+COOKIE_REFRESH_NAME = settings.cookie_refresh_name
+COOKIE_DOMAIN = settings.cookie_domain  # 可選，跨子網域時設定
+REFRESH_PEPPER = settings.refresh_pepper.encode("utf-8")
 
-EXTERNAL_BASE_URL = os.environ.get("BASE_URL")
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret")
-JWT_ISSUER = os.getenv("JWT_ISSUER", "otp-service")
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "15"))
+EXTERNAL_BASE_URL = settings.base_url
+JWT_SECRET = settings.jwt_secret
+JWT_ISSUER = settings.jwt_issuer
+JWT_EXPIRE_MINUTES = settings.jwt_expire_minutes
 
 
 def resolve_session_settings(external_url: Optional[str]) -> dict:

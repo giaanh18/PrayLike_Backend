@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -20,6 +19,7 @@ from pydantic import BaseModel, EmailStr, Field, validator
 from redis import Redis
 from starlette.middleware.sessions import SessionMiddleware
 
+from config import settings
 from core.security import (
     COOKIE_ACCESS_NAME,
     COOKIE_REFRESH_NAME,
@@ -42,14 +42,6 @@ from database import SessionLocal
 from models import UserProfile
 from services.email import send_email
 from services.oauth import AppleProviderConfig, oauth_logger, registry
-
-try:
-    from dotenv import load_dotenv  # type: ignore
-except ImportError:  # pragma: no cover - optional dependency
-    load_dotenv = None
-
-if load_dotenv:
-    load_dotenv()
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
@@ -169,7 +161,7 @@ def _sanitize_redirect_target(target: Optional[str]) -> Optional[str]:
 
 REDIRECT_SESSION_KEY = "redirect_to"
 DEFAULT_REDIRECT_TARGET = _sanitize_redirect_target(
-    os.getenv("AUTH_SUCCESS_REDIRECT_URL")
+    settings.auth_success_redirect_url
 )
 if DEFAULT_REDIRECT_TARGET is None:
     DEFAULT_REDIRECT_TARGET = "/"
@@ -196,7 +188,9 @@ def register_auth(app: FastAPI) -> None:
     )
     if not has_session_middleware:
         app.add_middleware(
-            SessionMiddleware, secret_key=os.environ.get("SESSION_SECRET") or secrets.token_hex(32), **session_settings
+            SessionMiddleware,
+            secret_key=settings.session_secret or secrets.token_hex(32),
+            **session_settings,
         )
     app.include_router(auth_router)
 
@@ -600,14 +594,19 @@ async def logout(request: Request):
 # -------------------- OTP endpoints --------------------
 
 
-OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "300"))
-OTP_LENGTH = int(os.getenv("OTP_LENGTH", "6"))
-OTP_DAILY_LIMIT = int(os.getenv("OTP_DAILY_LIMIT", "10"))
-OTP_REQUEST_COOLDOWN_SECONDS = int(os.getenv("OTP_REQUEST_COOLDOWN_SECONDS", "60"))
-OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
-OTP_PEPPER = os.getenv("OTP_PEPPER", "dev-pepper").encode("utf-8")
+OTP_TTL_SECONDS = settings.otp_ttl_seconds
+OTP_LENGTH = settings.otp_length
+OTP_DAILY_LIMIT = settings.otp_daily_limit
+OTP_REQUEST_COOLDOWN_SECONDS = settings.otp_request_cooldown_seconds
+OTP_MAX_ATTEMPTS = settings.otp_max_attempts
+OTP_PEPPER = settings.otp_pepper.encode("utf-8")
 
-redis = Redis(host="localhost", port=6379, db=0, decode_responses=True)
+redis = Redis(
+    host=settings.redis_host,
+    port=settings.redis_port,
+    db=settings.redis_db,
+    decode_responses=True,
+)
 
 
 def email_key(email: str) -> str:

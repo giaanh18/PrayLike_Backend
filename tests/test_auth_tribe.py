@@ -12,6 +12,10 @@ from sqlalchemy.orm import sessionmaker
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("JWT_SECRET", "test-jwt-secret")
+os.environ.setdefault("REFRESH_PEPPER", "test-refresh-pepper")
+os.environ.setdefault("OTP_PEPPER", "test-otp-pepper")
+
 from database import Base  # noqa: E402
 from models import UserProfile  # noqa: E402
 import routers.auth as auth  # noqa: E402
