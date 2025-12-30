@@ -6,7 +6,7 @@ from datetime import date, time
 from pathlib import Path
 from typing import List, Literal, Optional, Iterable
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, Query
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, Query, status
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import aliased
@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api/activities", tags=["Tribe Activities"])
 ACTIVITY_UPLOAD_DIR = Path("uploads") / "activities"
 ACTIVITY_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
+MAX_ACTIVITY_UPLOAD_BYTES = 20 * 1024 * 1024  # 20MB，與 Nginx 限制同步
 
 class ActivityBase(BaseModel):
     title: str
@@ -163,15 +164,30 @@ async def _save_upload_files(files: Optional[Iterable[UploadFile]]) -> List[str]
     saved_paths: List[str] = []
     if not files:
         return saved_paths
-    for file in files:
-        suffix = Path(file.filename).suffix if file.filename else ""
-        filename = f"{uuid.uuid4().hex}{suffix}"
-        destination = ACTIVITY_UPLOAD_DIR / filename
-        content = await file.read()
-        with destination.open("wb") as buffer:
-            buffer.write(content)
-        saved_paths.append(str(destination))
-    return saved_paths
+    total_size = 0
+    try:
+        for file in files:
+            suffix = Path(file.filename).suffix if file.filename else ""
+            filename = f"{uuid.uuid4().hex}{suffix}"
+            destination = ACTIVITY_UPLOAD_DIR / filename
+            content = await file.read()
+            total_size += len(content)
+            if total_size > MAX_ACTIVITY_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="圖片檔案太大，總大小需不超過 20MB"
+                )
+            with destination.open("wb") as buffer:
+                buffer.write(content)
+            saved_paths.append(str(destination))
+        return saved_paths
+    except Exception:
+        for saved in saved_paths:
+            try:
+                Path(saved).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def _merge_images(
