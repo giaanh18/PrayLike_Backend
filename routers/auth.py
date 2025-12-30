@@ -17,6 +17,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, EmailStr, Field, validator
 from redis import Redis
+from sqlalchemy import or_
 from starlette.middleware.sessions import SessionMiddleware
 
 from config import settings
@@ -39,7 +40,7 @@ from core.security import (
     revoke_refresh_by_raw,
 )
 from database import SessionLocal
-from models import UserProfile
+from models import FriendInvitation, Post, PostAmen, UserFriend, UserProfile
 from services.email import send_email
 from services.oauth import AppleProviderConfig, oauth_logger, registry
 
@@ -384,6 +385,61 @@ async def delete_account(request: Request, body: DeleteAccountBody):
     deleted = False
     try:
         profile_obj = _load_profile(db, email)
+        target_user_id = (
+            profile_obj.user_id.strip() if profile_obj and profile_obj.user_id else None
+        )
+        anonymized_user_id = (
+            f"deleted_user_{uuid4().hex[:8]}" if target_user_id else None
+        )
+
+        if target_user_id:
+            private_docids = [
+                docid
+                for (docid,) in db.query(Post.docid)
+                .filter(Post.userid == target_user_id, Post.event == "post")
+                .all()
+                if docid
+            ]
+            if private_docids:
+                db.query(PostAmen).filter(
+                    PostAmen.post_docid.in_(private_docids)
+                ).delete(synchronize_session=False)
+                db.query(Post).filter(Post.docid.in_(private_docids)).delete(
+                    synchronize_session=False
+                )
+
+            db.query(UserFriend).filter(
+                or_(
+                    UserFriend.user_id == target_user_id,
+                    UserFriend.friend_user_id == target_user_id,
+                )
+            ).delete(synchronize_session=False)
+            db.query(FriendInvitation).filter(
+                or_(
+                    FriendInvitation.requester_user_id == target_user_id,
+                    FriendInvitation.target_user_id == target_user_id,
+                )
+            ).delete(synchronize_session=False)
+
+            if anonymized_user_id:
+                # Keep engagement counts intact while detaching user identity.
+                amen_rows = (
+                    db.query(PostAmen)
+                    .filter(PostAmen.userid == target_user_id)
+                    .all()
+                )
+                for amen in amen_rows:
+                    suffix = amen.id if amen.id is not None else uuid4().hex[:8]
+                    amen.userid = f"{anonymized_user_id}_{suffix}"
+
+                witness_posts = (
+                    db.query(Post)
+                    .filter(Post.userid == target_user_id, Post.event == "witness")
+                    .all()
+                )
+                for witness in witness_posts:
+                    witness.userid = anonymized_user_id
+
         if profile_obj is not None:
             db.delete(profile_obj)
             db.commit()
