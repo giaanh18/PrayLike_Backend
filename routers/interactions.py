@@ -1,8 +1,9 @@
 import math
 import uuid
+from pathlib import Path
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import and_, exists, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -15,6 +16,9 @@ from ycoin.ycoin_service import ensure_amen_granted, remove_amen_grant, safe_awa
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api", tags=["Interactions"])
+WITNESS_UPLOAD_DIR = Path("uploads") / "witnesses"
+WITNESS_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_WITNESS_IMAGE_BYTES = 1 * 1024 * 1024  # 1MB 單張限制
 
 
 class CommentCreate(BaseModel):
@@ -84,6 +88,38 @@ class GetWitnessListResponse(BaseModel):
     status: Literal["success"]
     data: WitnessListData
     message: str
+
+
+async def _save_witness_image(file: UploadFile) -> str:
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="圖片內容不可為空")
+    if len(content) > MAX_WITNESS_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="見證圖片大小不可超過 1MB",
+        )
+    suffix = Path(file.filename).suffix if file.filename else ""
+    filename = f"{uuid.uuid4().hex}{suffix}"
+    destination = WITNESS_UPLOAD_DIR / filename
+    with destination.open("wb") as buffer:
+        buffer.write(content)
+    return str(destination)
+
+
+def _delete_witness_image(path: Optional[str]) -> None:
+    if not path:
+        return
+    try:
+        target = Path(path).resolve()
+        base = WITNESS_UPLOAD_DIR.resolve()
+        target.relative_to(base)
+    except Exception:
+        return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 @router.post(
@@ -264,33 +300,46 @@ def amen_post(
     summary="新增見證",
     response_description="成功返回見證和原貼文摘要"
 )
-def create_witness(
-    witness: WitnessCreate,
+async def create_witness(
+    witness: Optional[WitnessCreate] = Body(None),
+    content: Optional[str] = Form(None),
+    parent_docid: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
     """新增見證"""
+    payload = witness
+    if payload is None:
+        if not content or not parent_docid:
+            raise HTTPException(status_code=400, detail="缺少必要欄位：content、parent_docid")
+        payload = WitnessCreate(content=content, parent_docid=parent_docid)
+    image_path: Optional[str] = None
     try:
         # 要見證的原貼文
         target_post = db.query(Post).filter(
-            Post.docid == witness.parent_docid,
+            Post.docid == payload.parent_docid,
         ).first()
 
         if not target_post:
             raise HTTPException(
                 status_code=404,
-                detail=f"找不到 docid {witness.parent_docid} 的貼文"
+                detail=f"找不到 docid {payload.parent_docid} 的貼文"
             )
+
+        if file:
+            image_path = await _save_witness_image(file)
 
         # 見證記錄
         db_witness = Post(
             docid=str(uuid.uuid4()),
             userid=current_user_id,
-            content=witness.content,
-            parent_docid=witness.parent_docid,  # 原貼文的 docid
+            content=payload.content,
+            parent_docid=payload.parent_docid,  # 原貼文的 docid
             event=Event.WITNESS.value,
             category=target_post.category,
-            privacy=target_post.privacy
+            privacy=target_post.privacy,
+            image_url=image_path
         )
 
         db.add(db_witness)
@@ -316,9 +365,13 @@ def create_witness(
         }
 
     except HTTPException as e:
+        if image_path:
+            _delete_witness_image(image_path)
         db.rollback()
         raise e
     except Exception as e:
+        if image_path:
+            _delete_witness_image(image_path)
         db.rollback()
         raise HTTPException(status_code=500, detail=f"添加見證失敗: {str(e)}")
 

@@ -60,6 +60,7 @@ class PostItem(BaseModel):
     amen_count: int = 0
     amened: bool = False
     witnessed: bool = False
+    image_url: Optional[str] = None
 
 
 class CreatePostResponse(BaseModel):
@@ -310,4 +311,3 @@ def get_posts(
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"查詢失敗: {str(e)}")
-

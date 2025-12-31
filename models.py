@@ -65,6 +65,7 @@ class Post(Base):
     category = Column(String(50), nullable=True)  # 新增 category 欄位
     privacy = Column(String(20), nullable=False, default="public")  # 貼文隱私權
     cached_amen_count = Column(Integer, nullable=False, default=0)
+    image_url = Column(String(500), nullable=True)  # 見證單張圖片（可選）
 
     def _resolved_event(self) -> str:
         """Gracefully handle legacy rows missing the event value."""
@@ -92,7 +93,8 @@ class Post(Base):
             "privacy": self.privacy,
             "amen_count": getattr(self, "cached_amen_count", getattr(self, "amen_count", 0)),
             "amened": getattr(self, "amened", False),
-            "witnessed": getattr(self, "witnessed", False)
+            "witnessed": getattr(self, "witnessed", False),
+            "image_url": self.image_url,
         }
 
 
@@ -124,6 +126,7 @@ class UserProfile(Base):
     name = Column(String(120), nullable=False)
     user_id = Column(String(120), nullable=False, unique=True, index=True)
     tribe = Column(Integer, nullable=True)
+    avatar_url = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -134,6 +137,7 @@ class UserProfile(Base):
             "name": self.name.strip() if self.name else None,
             "user_id": self.user_id.strip() if self.user_id else None,
             "tribe": int(self.tribe) if self.tribe is not None else None,
+            "avatar_url": self.avatar_url.strip() if self.avatar_url else None,
             "created_at": format_as_taipei(self.created_at),
             "updated_at": format_as_taipei(self.updated_at),
         }

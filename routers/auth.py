@@ -6,6 +6,7 @@ import json
 import logging
 import secrets
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 from uuid import uuid4
@@ -13,7 +14,17 @@ from uuid import uuid4
 import jwt
 import requests
 import structlog
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, EmailStr, Field, validator
 from redis import Redis
@@ -74,6 +85,13 @@ def _normalize_user_id(value: Optional[str]) -> Optional[str]:
     return candidate or None
 
 
+def _normalize_avatar_url(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    candidate = value.strip()
+    return candidate or None
+
+
 def _is_user_id_taken(
     db, user_id: Optional[str], exclude_email: Optional[str] = None
 ) -> bool:
@@ -121,6 +139,30 @@ def _session_first_login(request: Request, user_payload: Any) -> bool:
         db.close()
 
 
+AVATAR_UPLOAD_DIR = Path("uploads") / "avatars"
+AVATAR_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_AVATAR_BYTES = 1 * 1024 * 1024  # 1MB 上限，避免過大檔案
+
+
+def _extract_avatar_url(user_payload: Any) -> Optional[str]:
+    if not isinstance(user_payload, dict):
+        return None
+    candidate = user_payload.get("avatar_url") or user_payload.get("picture")
+    if isinstance(candidate, dict):
+        nested = candidate.get("data") if isinstance(candidate.get("data"), dict) else None
+        if nested and isinstance(nested.get("url"), str):
+            candidate = nested["url"]
+        elif isinstance(candidate.get("url"), str):
+            candidate = candidate["url"]
+        else:
+            candidate = None
+    if isinstance(candidate, str):
+        normalized = _normalize_avatar_url(candidate)
+        if normalized and normalized.lower() != "null":
+            return normalized
+    return None
+
+
 TRIBE_LABELS: Dict[int, str] = {
     1: "Judah",
     2: "Reuben",
@@ -139,6 +181,38 @@ TRIBE_LABELS: Dict[int, str] = {
 TRIBE_OPTIONS: List[Dict[str, object]] = [
     {"code": code, "label": label} for code, label in TRIBE_LABELS.items()
 ]
+
+
+async def _save_avatar_file(file: UploadFile) -> str:
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail={"error": "invalid_avatar"})
+    if len(content) > MAX_AVATAR_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail={"error": "avatar_too_large"},
+        )
+    suffix = Path(file.filename).suffix if file.filename else ""
+    filename = f"{uuid4().hex}{suffix}"
+    destination = AVATAR_UPLOAD_DIR / filename
+    with destination.open("wb") as buffer:
+        buffer.write(content)
+    return str(destination)
+
+
+def _delete_local_avatar(path: Optional[str]) -> None:
+    if not path:
+        return
+    try:
+        target = Path(path).resolve()
+        avatar_root = AVATAR_UPLOAD_DIR.resolve()
+        target.relative_to(avatar_root)
+    except Exception:
+        return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _sanitize_redirect_target(target: Optional[str]) -> Optional[str]:
@@ -263,6 +337,7 @@ def _require_authenticated_email(request: Request) -> str:
 class ProfileUpsertBody(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     user_id: str = Field(..., min_length=1, max_length=120)
+    avatar_url: Optional[str] = Field(None, max_length=500)
 
 
 class TribeSelectBody(BaseModel):
@@ -294,6 +369,52 @@ async def get_profile(request: Request):
     return {"ok": True, "profile": profile_data}
 
 
+@auth_router.post("/profile/avatar")
+async def update_avatar(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+    avatar_url: Optional[str] = Form(None),
+):
+    email = _require_authenticated_email(request)
+    normalized_url = _normalize_avatar_url(avatar_url)
+    saved_path: Optional[str] = None
+    if file:
+        saved_path = await _save_avatar_file(file)
+        normalized_url = saved_path
+    if not normalized_url:
+        raise HTTPException(status_code=400, detail={"error": "avatar_required"})
+
+    db = SessionLocal()
+    previous_avatar = None
+    try:
+        profile_obj = _load_profile(db, email)
+        if profile_obj is None:
+            raise HTTPException(status_code=404, detail={"error": "profile_not_found"})
+        previous_avatar = profile_obj.avatar_url
+        profile_obj.avatar_url = normalized_url
+        db.add(profile_obj)
+        db.commit()
+        db.refresh(profile_obj)
+        profile_data = profile_obj.to_dict()
+    except Exception:
+        if saved_path:
+            _delete_local_avatar(saved_path)
+        raise
+    finally:
+        db.close()
+
+    if saved_path and previous_avatar != saved_path:
+        _delete_local_avatar(previous_avatar)
+
+    stored_user = request.session.get("user") or {}
+    if isinstance(stored_user, dict):
+        stored_user.setdefault("email", email)
+        stored_user["avatar_url"] = normalized_url
+        stored_user["picture"] = normalized_url
+        request.session["user"] = stored_user
+    return {"ok": True, "profile": profile_data}
+
+
 @auth_router.get("/profile/tribes")
 async def list_tribes():
     return {"ok": True, "tribes": TRIBE_OPTIONS}
@@ -317,6 +438,10 @@ async def upsert_profile(body: ProfileUpsertBody, request: Request):
     email = _require_authenticated_email(request)
     name = body.name.strip()
     user_id = _normalize_user_id(body.user_id)
+    avatar_provided = "avatar_url" in body.__fields_set__
+    avatar_url = (
+        _normalize_avatar_url(body.avatar_url) if avatar_provided else None
+    )
     if not name:
         raise HTTPException(status_code=400, detail={"error": "invalid_name"})
     if not user_id:
@@ -327,11 +452,23 @@ async def upsert_profile(body: ProfileUpsertBody, request: Request):
         if _is_user_id_taken(db, user_id, exclude_email=email if profile_obj else None):
             raise HTTPException(status_code=409, detail={"error": "user_id_taken"})
         if profile_obj is None:
-            profile_obj = UserProfile(email=email, name=name, user_id=user_id)
+            resolved_avatar = (
+                avatar_url
+                if avatar_provided
+                else _extract_avatar_url(request.session.get("user"))
+            )
+            profile_obj = UserProfile(
+                email=email,
+                name=name,
+                user_id=user_id,
+                avatar_url=resolved_avatar,
+            )
             db.add(profile_obj)
         else:
             profile_obj.name = name
             profile_obj.user_id = user_id
+            if avatar_provided:
+                profile_obj.avatar_url = avatar_url
             db.add(profile_obj)
         db.commit()
         db.refresh(profile_obj)
@@ -343,6 +480,10 @@ async def upsert_profile(body: ProfileUpsertBody, request: Request):
         stored_user.setdefault("email", email)
         stored_user["name"] = name
         stored_user["user_id"] = user_id
+        if avatar_provided or profile_data.get("avatar_url"):
+            stored_user["avatar_url"] = profile_data.get("avatar_url")
+            if profile_data.get("avatar_url"):
+                stored_user["picture"] = profile_data["avatar_url"]
         request.session["user"] = stored_user
     request.session["first_login"] = False
     return {"ok": True, "profile": profile_data}
@@ -383,11 +524,13 @@ async def delete_account(request: Request, body: DeleteAccountBody):
     db = SessionLocal()
     message = "Account already removed."
     deleted = False
+    avatar_to_delete = None
     try:
         profile_obj = _load_profile(db, email)
         target_user_id = (
             profile_obj.user_id.strip() if profile_obj and profile_obj.user_id else None
         )
+        avatar_to_delete = profile_obj.avatar_url if profile_obj else None
         anonymized_user_id = (
             f"deleted_user_{uuid4().hex[:8]}" if target_user_id else None
         )
@@ -453,6 +596,7 @@ async def delete_account(request: Request, body: DeleteAccountBody):
     finally:
         db.close()
     request.session.clear()
+    _delete_local_avatar(avatar_to_delete)
     return {
         "ok": True,
         "deleted": deleted,

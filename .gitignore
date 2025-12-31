@@ -10,3 +10,4 @@ posts.db
 /posts.db-wal
 /.env
 /uploads
+file:*

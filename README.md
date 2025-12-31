@@ -100,6 +100,14 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
       "parent_docid": "<post-docid>"
     }'
   ```
+  見證可同時附上一張圖片（上限 1MB），改用表單上傳：
+  ```bash
+  curl -X POST http://localhost:8080/api/witness \
+    -H 'Authorization: Bearer <access-token>' \
+    -F 'content=神的奇妙帶領' \
+    -F 'parent_docid=<post-docid>' \
+    -F 'file=@/path/to/witness.jpg'
+  ```
 - 查詢分頁貼文：
   ```bash
   curl 'http://localhost:8080/api/page?page=1&limit=10&event=post'
@@ -117,6 +125,24 @@ Amen API 是一套以 FastAPI 打造的內容服務，支援貼文發布、留�
   ```
 
 ## Auth 相關端點
+- 建立/更新個人檔案（`avatar_url` 可選填）：
+  ```bash
+  curl -X POST http://localhost:8080/auth/profile \
+    -H 'Content-Type: application/json' \
+    -H 'Cookie: app_at=<access-token>' \
+    -d '{"name": "Tester", "user_id": "tester", "avatar_url": "https://example.com/avatar.png"}'
+  ```
+- 上傳或變更頭貼（可用檔案或 URL）：
+  ```bash
+  curl -X POST http://localhost:8080/auth/profile/avatar \
+    -H 'Cookie: app_at=<access-token>' \
+    -F 'file=@/path/to/avatar.png'
+  # 或使用外部連結
+  curl -X POST http://localhost:8080/auth/profile/avatar \
+    -H 'Cookie: app_at=<access-token>' \
+    -F 'avatar_url=https://example.com/avatar.png'
+  ```
+  檔案上傳上限 1MB，超過會回傳 413。
 - 支派列表（需登入）：
   ```bash
   curl -X GET http://localhost:8080/auth/profile/tribes \
