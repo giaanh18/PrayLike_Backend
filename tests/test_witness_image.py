@@ -2,6 +2,7 @@ import os
 import sys
 from pathlib import Path
 from uuid import uuid4
+from typing import Optional
 
 import pytest
 from fastapi import FastAPI
@@ -51,18 +52,18 @@ def app_and_upload_dir(monkeypatch, tmp_path):
     Base.metadata.drop_all(bind=engine)
 
 
-def _seed_profile_and_post(email: str) -> str:
+def _seed_profile_and_post(email: str, user_id: str = "tester", post_userid: Optional[str] = None) -> str:
     db = database.SessionLocal()
     try:
         profile = UserProfile(
             email=email,
             name="Tester",
-            user_id="tester",
+            user_id=user_id,
         )
         parent_docid = str(uuid4())
         post = Post(
             docid=parent_docid,
-            userid="author",
+            userid=post_userid or user_id,
             content="target post",
             event=Event.POST.value,
             category=Category.PERSONAL_FAMILY.value,
@@ -111,3 +112,40 @@ def test_witness_image_over_limit_rejected(app_and_upload_dir):
         files={"file": ("big.bin", oversized, "application/octet-stream")},
     )
     assert resp.status_code == 413
+
+
+def test_witness_must_match_post_owner(app_and_upload_dir):
+    app, _ = app_and_upload_dir
+    email = "intruder@example.com"
+    parent_docid = _seed_profile_and_post(email, user_id="viewer", post_userid="owner123")
+    token = auth.sign_access_jwt(email)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/witness",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"content": "should fail", "parent_docid": parent_docid},
+    )
+    assert resp.status_code == 403
+
+
+def test_cannot_witness_same_post_twice(app_and_upload_dir):
+    app, _ = app_and_upload_dir
+    email = "repeat@example.com"
+    parent_docid = _seed_profile_and_post(email, user_id="owner")
+    token = auth.sign_access_jwt(email)
+    client = TestClient(app)
+
+    first = client.post(
+        "/api/witness",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"content": "first", "parent_docid": parent_docid},
+    )
+    assert first.status_code == 200, first.text
+
+    second = client.post(
+        "/api/witness",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"content": "second", "parent_docid": parent_docid},
+    )
+    assert second.status_code == 400

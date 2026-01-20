@@ -327,6 +327,17 @@ async def create_witness(
                 detail=f"找不到 docid {payload.parent_docid} 的貼文"
             )
 
+        if target_post.userid != current_user_id:
+            raise HTTPException(status_code=403, detail="只能為自己的貼文添加見證")
+
+        existing_witness = db.query(Post).filter(
+            Post.event == Event.WITNESS.value,
+            Post.parent_docid == payload.parent_docid,
+            Post.userid == current_user_id
+        ).first()
+        if existing_witness:
+            raise HTTPException(status_code=400, detail="已為此貼文建立過見證")
+
         if file:
             image_path = await _save_witness_image(file)
 
@@ -402,7 +413,8 @@ def get_witness_list(
 
         author_profile_subq = db.query(
             UserProfile.user_id.label("user_id"),
-            UserProfile.tribe.label("tribe")
+            UserProfile.tribe.label("tribe"),
+            UserProfile.avatar_url.label("avatar_url")
         ).subquery()
 
         cleaned_docid = docid.strip() if docid else None
@@ -462,18 +474,39 @@ def get_witness_list(
         total_items = base_query.count()
         total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
         offset = (page - 1) * limit
-        witnesses = base_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
+        witness_rows = base_query.add_columns(
+            author_profile_subq.c.avatar_url.label("avatar_url")
+        ).order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
+
+        parent_docids = {
+            witness.parent_docid for witness, _ in witness_rows if witness.parent_docid
+        }
+        parent_profiles_subq = db.query(
+            UserProfile.user_id.label("user_id"),
+            UserProfile.avatar_url.label("avatar_url")
+        ).subquery() if parent_docids else None
+
+        parent_posts_map = {}
+        if parent_profiles_subq:
+            parent_posts = db.query(
+                Post,
+                parent_profiles_subq.c.avatar_url.label("avatar_url")
+            ).outerjoin(
+                parent_profiles_subq, Post.userid == parent_profiles_subq.c.user_id
+            ).filter(Post.docid.in_(list(parent_docids))).all()
+            parent_posts_map = {post.docid: (post, avatar_url) for post, avatar_url in parent_posts}
 
         # 見證對應的原貼文信息
         result = []
-        for witness_obj in witnesses:
+        for witness_obj, author_avatar in witness_rows:
+            witness_obj.avatar_url = author_avatar
             witness_dict = witness_obj.to_dict()
             # 原貼文
             if witness_obj.parent_docid:
-                original_post = db.query(Post).filter(
-                    Post.docid == witness_obj.parent_docid
-                ).first()
-                if original_post:
+                original_entry = parent_posts_map.get(witness_obj.parent_docid)
+                if original_entry:
+                    original_post, original_avatar = original_entry
+                    original_post.avatar_url = original_avatar
                     witness_dict["original_post"] = original_post.to_dict()
             result.append(witness_dict)
 

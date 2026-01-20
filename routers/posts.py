@@ -61,6 +61,7 @@ class PostItem(BaseModel):
     amened: bool = False
     witnessed: bool = False
     image_url: Optional[str] = None
+    avatar_url: Optional[str] = None
 
 
 class CreatePostResponse(BaseModel):
@@ -174,7 +175,8 @@ def get_posts(
 
         author_profile_subq = db.query(
             UserProfile.user_id.label("user_id"),
-            UserProfile.tribe.label("tribe")
+            UserProfile.tribe.label("tribe"),
+            UserProfile.avatar_url.label("avatar_url")
         ).subquery()
 
         base_query = db.query(Post).outerjoin(
@@ -260,6 +262,7 @@ def get_posts(
             ).add_columns(func.coalesce(viewer_witness_subq.c.witnessed, 0).label("witnessed"))
         else:
             enriched_query = enriched_query.add_columns(literal(False).label("witnessed"))
+        enriched_query = enriched_query.add_columns(author_profile_subq.c.avatar_url.label("avatar_url"))
 
         # 計算總數和分頁
         total_items = base_query.count()
@@ -269,7 +272,8 @@ def get_posts(
         # 查詢分頁資料（按時間降序排列）
         results = enriched_query.order_by(Post.datetime.desc()).offset(offset).limit(limit).all()
         posts = []
-        for post, amened_value, witnessed_value in results:
+        for post, amened_value, witnessed_value, avatar_url in results:
+            post.avatar_url = avatar_url
             post_dict = post.to_dict()
             post_dict["amen_count"] = getattr(post, "cached_amen_count", post_dict.get("amen_count", 0))
             post_dict["amened"] = bool(amened_value)

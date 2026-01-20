@@ -95,6 +95,7 @@ class Post(Base):
             "amened": getattr(self, "amened", False),
             "witnessed": getattr(self, "witnessed", False),
             "image_url": self.image_url,
+            "avatar_url": getattr(self, "avatar_url", None),
         }
 
 
