@@ -3,7 +3,7 @@ import uuid
 from typing import Optional
 from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index, Boolean, Date
 from database import Base
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from pytz import timezone, UTC
 
 # 建立台北時區
@@ -261,3 +261,56 @@ class AIChatUsage(Base):
     user_id = Column(String(120), nullable=False, index=True)
     usage_date = Column(Date, nullable=False, index=True, default=get_taipei_date)
     used_count = Column(Integer, nullable=False, default=0)
+
+
+class AIChatSession(Base):
+    __tablename__ = "ai_chat_session"
+    __table_args__ = (
+        Index("ix_ai_chat_session_user_id", "user_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_uuid = Column(String(36), nullable=False, unique=True)
+    user_id = Column(String(120), nullable=False)
+    title = Column(String(200), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    last_interaction_at = Column(DateTime, default=utc_now, nullable=False)
+    ended_at = Column(DateTime, nullable=True)
+
+    def is_expired(self, now: Optional[datetime] = None, timeout_minutes: int = 5) -> bool:
+        """Return True when the session is ended or has been idle past the timeout."""
+        if self.ended_at:
+            return True
+        last_ts = self.last_interaction_at or self.created_at
+        if not last_ts:
+            return False
+        now = now or utc_now()
+        return (now - last_ts) > timedelta(minutes=timeout_minutes)
+
+    def to_dict(self, timeout_minutes: int = 5):
+        return {
+            "session_uuid": self.session_uuid,
+            "title": self.title,
+            "created_at": format_as_taipei(self.created_at),
+            "last_interaction_at": format_as_taipei(self.last_interaction_at),
+            "ended_at": format_as_taipei(self.ended_at),
+            "expired": self.is_expired(timeout_minutes=timeout_minutes),
+        }
+
+
+class AIChatMessage(Base):
+    __tablename__ = "ai_chat_message"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(Integer, ForeignKey("ai_chat_session.id"), nullable=False, index=True)
+    role = Column(String(20), nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "role": self.role,
+            "content": self.content,
+            "created_at": format_as_taipei(self.created_at),
+        }
