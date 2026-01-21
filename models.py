@@ -251,16 +251,16 @@ class TribeActivity(Base):
         }
 
 
-class AIChatUsage(Base):
-    __tablename__ = "ai_chat_usage"
+class AIChatUsageEvent(Base):
+    __tablename__ = "ai_chat_usage_event"
     __table_args__ = (
-        UniqueConstraint("user_id", "usage_date", name="uq_ai_chat_usage_user_date"),
+        Index("ix_ai_chat_usage_event_user_id", "user_id"),
+        Index("ix_ai_chat_usage_event_used_at", "used_at"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(String(120), nullable=False, index=True)
-    usage_date = Column(Date, nullable=False, index=True, default=get_taipei_date)
-    used_count = Column(Integer, nullable=False, default=0)
+    user_id = Column(String(120), nullable=False)
+    used_at = Column(DateTime, nullable=False, default=utc_now)
 
 
 class AIChatSession(Base):

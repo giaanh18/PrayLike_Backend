@@ -2,10 +2,12 @@
 
 import os
 import uuid
+from datetime import datetime, timedelta
 from typing import Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, validator
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -13,8 +15,8 @@ from dependencies import get_current_userid
 from models import (
     AIChatMessage,
     AIChatSession,
-    AIChatUsage,
-    get_taipei_date,
+    AIChatUsageEvent,
+    format_as_taipei,
     utc_now,
 )
 from module.ai_service import AIChatResult, AIChatService, AIProviderError
@@ -25,6 +27,7 @@ try:
     DAILY_CHAT_LIMIT = int(os.getenv("AI_DAILY_LIMIT", "10"))
 except ValueError:
     DAILY_CHAT_LIMIT = 10
+USAGE_WINDOW_HOURS = 24
 SESSION_TIMEOUT_MINUTES = 5
 DEFAULT_SYSTEM_PROMPT = (
     "你是一位名叫「Nova」的小天使助理，任務是以溫暖、柔和且引導式的語氣回應使用者，"
@@ -107,23 +110,37 @@ class ChatSessionDetailResponse(BaseModel):
     message: str
 
 
+class UsageInfo(BaseModel):
+    used: int
+    limit: int
+    window_hours: int
+    resets_at: Optional[str] = None
+
+
+class UsageResponse(BaseModel):
+    status: Literal["success"]
+    data: UsageInfo
+    message: str
+
+
 _chat_service = AIChatService()
 
 
-def _get_or_create_usage(db: Session, user_id: str) -> AIChatUsage:
-    usage_date = get_taipei_date()
-    usage = (
-        db.query(AIChatUsage)
+def _get_usage_snapshot(db: Session, user_id: str) -> tuple[int, Optional[datetime]]:
+    """
+    Return the current usage count within the rolling window and the earliest usage timestamp.
+    """
+    now = utc_now()
+    window_start = now - timedelta(hours=USAGE_WINDOW_HOURS)
+    count, oldest = (
+        db.query(func.count(AIChatUsageEvent.id), func.min(AIChatUsageEvent.used_at))
         .filter(
-            AIChatUsage.user_id == user_id,
-            AIChatUsage.usage_date == usage_date,
+            AIChatUsageEvent.user_id == user_id,
+            AIChatUsageEvent.used_at > window_start,
         )
-        .one_or_none()
+        .one()
     )
-    if usage is None:
-        usage = AIChatUsage(user_id=user_id, usage_date=usage_date, used_count=0)
-        db.add(usage)
-    return usage
+    return int(count or 0), oldest
 
 
 def _inject_default_system_prompt(messages: list[Dict[str, str]]) -> list[Dict[str, str]]:
@@ -241,10 +258,16 @@ def chat(
         db.flush()
         session_is_new = True
 
-    usage = _get_or_create_usage(db, current_user_id)
-    if usage.used_count >= DAILY_CHAT_LIMIT:
+    usage_count, oldest_usage = _get_usage_snapshot(db, current_user_id)
+    if usage_count >= DAILY_CHAT_LIMIT:
+        reset_base = oldest_usage or utc_now()
+        reset_at = reset_base + timedelta(hours=USAGE_WINDOW_HOURS)
+        reset_at_local = format_as_taipei(reset_at) or "稍後"
         db.rollback()
-        raise HTTPException(status_code=429, detail=f"今日 AI 詢答次數已達 {DAILY_CHAT_LIMIT} 次上限")
+        raise HTTPException(
+            status_code=429,
+            detail=f"24 小時內 AI 詢答已達 {DAILY_CHAT_LIMIT} 次上限，請於 {reset_at_local} 後再試",
+        )
 
     messages_payload = [msg.model_dump() for msg in payload.messages]
     provider_messages = _inject_default_system_prompt(messages_payload)
@@ -276,7 +299,12 @@ def chat(
             if generated_title:
                 session_obj.title = generated_title
 
-        usage.used_count += 1
+        db.add(
+            AIChatUsageEvent(
+                user_id=current_user_id,
+                used_at=utc_now(),
+            )
+        )
         db.add(session_obj)
         db.commit()
         db.refresh(session_obj)
@@ -384,4 +412,32 @@ def end_session(
         "status": "success",
         "data": session_obj.to_dict(timeout_minutes=SESSION_TIMEOUT_MINUTES),
         "message": "對話已結束",
+    }
+
+
+@router.get(
+    "/usage",
+    response_model=UsageResponse,
+    summary="查看 AI 使用量",
+    response_description="返回目前使用次數與下次重置時間",
+)
+def get_usage(
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_userid),
+):
+    usage_count, oldest_usage = _get_usage_snapshot(db, current_user_id)
+    reset_at = (
+        format_as_taipei(oldest_usage + timedelta(hours=USAGE_WINDOW_HOURS))
+        if oldest_usage
+        else None
+    )
+    return {
+        "status": "success",
+        "data": {
+            "used": usage_count,
+            "limit": DAILY_CHAT_LIMIT,
+            "window_hours": USAGE_WINDOW_HOURS,
+            "resets_at": reset_at,
+        },
+        "message": "成功取得使用量",
     }
