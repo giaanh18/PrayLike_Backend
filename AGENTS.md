@@ -10,7 +10,7 @@
 - `bash run.sh`: production-style launch that mirrors deployment settings.
 
 ## Coding Style & Naming Conventions
-Follow PEP 8 with 4-space indentation and snake_case for variables, functions, and filenames (`create_post` table, `get_posts` handler). Keep Pydantic models suffixed with `Create`/`Response` to clarify intent, and annotate function signatures with types. When adding modules, include succinct docstrings describing the endpoint or data flow. Prefer timezone-aware datetime helpers as shown in `models.py:get_taipei_time`.
+Follow PEP 8 with 4-space indentation and snake_case for variables, functions, and filenames (`create_post` table, `get_posts` handler). Keep Pydantic models suffixed with `Create`/`Response` to clarify intent, and annotate function signatures with types. When adding modules, include succinct docstrings describing the endpoint or data flow. Prefer timezone-aware datetime helpers as shown in `models.py:utc_now` and `models.py:format_as_utc`.
 
 ## Testing Guidelines
 Adopt `pytest` under a top-level `tests/` directory; mirror module names (`tests/test_api_posts.py`) for discovery. Use FastAPI’s `TestClient` against in-memory SQLite (`sqlite:///:memory:`) to isolate state. Aim for coverage on happy path, validation errors, and rollback scenarios; avoid touching `posts.db` during tests.

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_userid
-from models import FriendInvitation, UserFriend, UserProfile, format_as_taipei, utc_now
+from models import FriendInvitation, UserFriend, UserProfile, format_as_utc, utc_now
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api", tags=["Friends"])
@@ -403,7 +403,7 @@ def list_user_friends(
             "name": profile.name.strip() if profile and profile.name else None,
             "email": profile.email if profile else None,
             "tribe": int(profile.tribe) if profile and profile.tribe is not None else None,
-            "friend_since": format_as_taipei(created_at),
+            "friend_since": format_as_utc(created_at),
         })
 
     return {

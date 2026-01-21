@@ -1,44 +1,46 @@
 import json
 import uuid
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
-from sqlalchemy import Column, Integer, Text, DateTime, String, ForeignKey, UniqueConstraint, Index, Boolean, Date
-from database import Base
-from datetime import datetime, date, timedelta
-from pytz import timezone, UTC
 
-# 建立台北時區
-TAIPEI_TZ = timezone('Asia/Taipei')
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+
+from database import Base
+
+UTC = timezone.utc
 
 
 def utc_now() -> datetime:
-    """Return a naive UTC timestamp for storage."""
-    return datetime.utcnow()
+    """Return an aware UTC timestamp for storage."""
+    return datetime.now(UTC)
 
 
-def to_taipei(dt: Optional[datetime]) -> Optional[datetime]:
-    """Normalize a datetime to Asia/Taipei for presentation."""
+def to_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize any datetime (naive or aware) to UTC."""
     if dt is None:
         return None
-    source = dt
-    if source.tzinfo is None:
-        source = source.replace(tzinfo=UTC)
-    else:
-        source = source.astimezone(UTC)
-    return source.astimezone(TAIPEI_TZ)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
-def format_as_taipei(dt: Optional[datetime]) -> Optional[str]:
-    localized = to_taipei(dt)
-    return localized.strftime('%Y-%m-%d %H:%M:%S') if localized else None
-
-
-def get_taipei_time():
-    return to_taipei(utc_now())
-
-
-def get_taipei_date():
-    localized = get_taipei_time()
-    return localized.date() if localized else None
+def format_as_utc(dt: Optional[datetime]) -> Optional[str]:
+    """Return an ISO 8601 string in UTC with a Z suffix."""
+    normalized = to_utc(dt)
+    if not normalized:
+        return None
+    return normalized.isoformat().replace("+00:00", "Z")
 
 
 def _generate_activity_id() -> str:
@@ -57,7 +59,7 @@ class Post(Base):
     docid = Column(String(255), nullable=True, unique=True)
     userid = Column(String(100), nullable=False)
     content = Column(Text, nullable=False)
-    datetime = Column(DateTime, default=utc_now)
+    datetime = Column(DateTime(timezone=True), default=utc_now)
     title = Column(String(255), nullable=True)
     uuid = Column(String(255), nullable=True)
     parent_docid = Column(String, nullable=True)  # 如果是留言，指向原貼文的 docid
@@ -84,11 +86,11 @@ class Post(Base):
             "userid": self.userid,
             "content": self.content,
             "title": self.title,
-            "datetime": format_as_taipei(self.datetime),
+            "datetime": format_as_utc(self.datetime),
             "uuid": self.uuid,
             "parent_docid": self.parent_docid,
             "event": self._resolved_event(),
-            "timezone": "Asia/Taipei",
+            "timezone": "UTC",
             "category": self.category,
             "privacy": self.privacy,
             "amen_count": getattr(self, "cached_amen_count", getattr(self, "amen_count", 0)),
@@ -108,14 +110,14 @@ class PostAmen(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     post_docid = Column(String(255), ForeignKey("create_post.docid"), nullable=False, index=True)
     userid = Column(String(100), nullable=False, index=True)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     def to_dict(self):
         return {
             "id": self.id,
             "post_docid": self.post_docid,
             "userid": self.userid,
-            "created_at": format_as_taipei(self.created_at)
+            "created_at": format_as_utc(self.created_at)
         }
 
 
@@ -128,8 +130,8 @@ class UserProfile(Base):
     user_id = Column(String(120), nullable=False, unique=True, index=True)
     tribe = Column(Integer, nullable=True)
     avatar_url = Column(String(500), nullable=True)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
     def to_dict(self):
         return {
@@ -139,8 +141,8 @@ class UserProfile(Base):
             "user_id": self.user_id.strip() if self.user_id else None,
             "tribe": int(self.tribe) if self.tribe is not None else None,
             "avatar_url": self.avatar_url.strip() if self.avatar_url else None,
-            "created_at": format_as_taipei(self.created_at),
-            "updated_at": format_as_taipei(self.updated_at),
+            "created_at": format_as_utc(self.created_at),
+            "updated_at": format_as_utc(self.updated_at),
         }
 
 
@@ -153,14 +155,14 @@ class UserFriend(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(String(120), nullable=False, index=True)
     friend_user_id = Column(String(120), nullable=False, index=True)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     def to_dict(self):
         return {
             "id": self.id,
             "user_id": self.user_id,
             "friend_user_id": self.friend_user_id,
-            "created_at": format_as_taipei(self.created_at),
+            "created_at": format_as_utc(self.created_at),
         }
 
 
@@ -172,8 +174,8 @@ class FriendInvitation(Base):
     target_user_id = Column(String(120), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="pending")  # pending/accepted/declined
     message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
-    responded_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    responded_at = Column(DateTime(timezone=True), nullable=True)
 
     def to_dict(self):
         return {
@@ -182,8 +184,8 @@ class FriendInvitation(Base):
             "target_user_id": self.target_user_id,
             "status": self.status,
             "message": self.message,
-            "created_at": format_as_taipei(self.created_at),
-            "responded_at": format_as_taipei(self.responded_at),
+            "created_at": format_as_utc(self.created_at),
+            "responded_at": format_as_utc(self.responded_at),
         }
 
 
@@ -203,9 +205,9 @@ class TribeActivity(Base):
     images_json = Column("image_urls", Text, nullable=True)
     created_by = Column("creator_userid", String(120), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="draft")
-    published_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+    published_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
     def _image_list(self):
         try:
@@ -245,9 +247,9 @@ class TribeActivity(Base):
             "tribe": int(getattr(self, "_creator_tribe", None)) if getattr(self, "_creator_tribe", None) is not None else None,
             "created_by": self.created_by,
             "is_published": bool(self.is_published),
-            "published_at": format_as_taipei(self.published_at),
-            "created_at": format_as_taipei(self.created_at),
-            "updated_at": format_as_taipei(self.updated_at),
+            "published_at": format_as_utc(self.published_at),
+            "created_at": format_as_utc(self.created_at),
+            "updated_at": format_as_utc(self.updated_at),
         }
 
 
@@ -260,7 +262,7 @@ class AIChatUsageEvent(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(String(120), nullable=False)
-    used_at = Column(DateTime, nullable=False, default=utc_now)
+    used_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class AIChatSession(Base):
@@ -273,27 +275,27 @@ class AIChatSession(Base):
     session_uuid = Column(String(36), nullable=False, unique=True)
     user_id = Column(String(120), nullable=False)
     title = Column(String(200), nullable=True)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
-    last_interaction_at = Column(DateTime, default=utc_now, nullable=False)
-    ended_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    last_interaction_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
 
     def is_expired(self, now: Optional[datetime] = None, timeout_minutes: int = 5) -> bool:
         """Return True when the session is ended or has been idle past the timeout."""
         if self.ended_at:
             return True
-        last_ts = self.last_interaction_at or self.created_at
+        last_ts = to_utc(self.last_interaction_at or self.created_at)
         if not last_ts:
             return False
-        now = now or utc_now()
+        now = to_utc(now) or utc_now()
         return (now - last_ts) > timedelta(minutes=timeout_minutes)
 
     def to_dict(self, timeout_minutes: int = 5):
         return {
             "session_uuid": self.session_uuid,
             "title": self.title,
-            "created_at": format_as_taipei(self.created_at),
-            "last_interaction_at": format_as_taipei(self.last_interaction_at),
-            "ended_at": format_as_taipei(self.ended_at),
+            "created_at": format_as_utc(self.created_at),
+            "last_interaction_at": format_as_utc(self.last_interaction_at),
+            "ended_at": format_as_utc(self.ended_at),
             "expired": self.is_expired(timeout_minutes=timeout_minutes),
         }
 
@@ -305,12 +307,12 @@ class AIChatMessage(Base):
     session_id = Column(Integer, ForeignKey("ai_chat_session.id"), nullable=False, index=True)
     role = Column(String(20), nullable=False)
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=utc_now, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     def to_dict(self):
         return {
             "id": self.id,
             "role": self.role,
             "content": self.content,
-            "created_at": format_as_taipei(self.created_at),
+            "created_at": format_as_utc(self.created_at),
         }

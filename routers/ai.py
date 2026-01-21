@@ -16,7 +16,7 @@ from models import (
     AIChatMessage,
     AIChatSession,
     AIChatUsageEvent,
-    format_as_taipei,
+    format_as_utc,
     utc_now,
 )
 from module.ai_service import AIChatResult, AIChatService, AIProviderError
@@ -262,7 +262,7 @@ def chat(
     if usage_count >= DAILY_CHAT_LIMIT:
         reset_base = oldest_usage or utc_now()
         reset_at = reset_base + timedelta(hours=USAGE_WINDOW_HOURS)
-        reset_at_local = format_as_taipei(reset_at) or "稍後"
+        reset_at_local = format_as_utc(reset_at) or "稍後"
         db.rollback()
         raise HTTPException(
             status_code=429,
@@ -427,7 +427,7 @@ def get_usage(
 ):
     usage_count, oldest_usage = _get_usage_snapshot(db, current_user_id)
     reset_at = (
-        format_as_taipei(oldest_usage + timedelta(hours=USAGE_WINDOW_HOURS))
+        format_as_utc(oldest_usage + timedelta(hours=USAGE_WINDOW_HOURS))
         if oldest_usage
         else None
     )

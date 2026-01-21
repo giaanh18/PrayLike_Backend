@@ -20,7 +20,7 @@ os.environ.setdefault("OTP_PEPPER", "test-otp-pepper")
 from database import Base  # noqa: E402
 import routers.ai as ai  # noqa: E402
 from module.ai_service import AIChatResult  # noqa: E402
-from models import AIChatSession, AIChatUsageEvent, utc_now, format_as_taipei  # noqa: E402
+from models import AIChatSession, AIChatUsageEvent, format_as_utc, utc_now  # noqa: E402
 
 
 class StubAIService:
@@ -216,7 +216,7 @@ def test_usage_endpoint_returns_counts_and_reset(test_app):
     assert data["used"] == 2
     assert data["limit"] == ai.DAILY_CHAT_LIMIT
     assert data["window_hours"] == ai.USAGE_WINDOW_HOURS
-    expected_reset = format_as_taipei(oldest + timedelta(hours=ai.USAGE_WINDOW_HOURS))
+    expected_reset = format_as_utc(oldest + timedelta(hours=ai.USAGE_WINDOW_HOURS))
     assert data["resets_at"] == expected_reset
 
 
