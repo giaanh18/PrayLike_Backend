@@ -189,6 +189,44 @@ class FriendInvitation(Base):
         }
 
 
+class Notification(Base):
+    __tablename__ = "notification"
+    __table_args__ = (
+        UniqueConstraint(
+            "recipient_user_id",
+            "actor_user_id",
+            "post_docid",
+            "notification_type",
+            name="uq_notification_recipient_actor_post_type",
+        ),
+        Index("ix_notification_recipient_created", "recipient_user_id", "created_at"),
+        Index("ix_notification_post", "post_docid"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    recipient_user_id = Column(String(120), nullable=False, index=True)
+    actor_user_id = Column(String(120), nullable=False)
+    post_docid = Column(String(255), nullable=False, index=True)
+    notification_type = Column(String(50), nullable=False, default="post_created")
+    reason = Column(String(20), nullable=True)  # friend 或 tribe
+    is_read = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    read_at = Column(DateTime(timezone=True), nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "recipient_user_id": self.recipient_user_id,
+            "actor_user_id": self.actor_user_id,
+            "post_docid": self.post_docid,
+            "notification_type": self.notification_type,
+            "reason": self.reason,
+            "is_read": bool(self.is_read),
+            "created_at": format_as_utc(self.created_at),
+            "read_at": format_as_utc(self.read_at),
+        }
+
+
 class TribeActivity(Base):
     __tablename__ = "tribe_activities"
     __table_args__ = (

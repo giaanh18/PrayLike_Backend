@@ -1,4 +1,5 @@
 from enum import Enum
+import logging
 import math
 import uuid
 from typing import List, Literal, Optional
@@ -10,10 +11,12 @@ from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import get_current_userid, get_optional_userid
 from models import Post, PostAmen, UserFriend, UserProfile
+from services.notifications import create_post_notifications
 from ycoin.ycoin_service import safe_award_for_postlike
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api", tags=["Posts"])
+logger = logging.getLogger(__name__)
 
 
 class Category(str, Enum):
@@ -131,6 +134,16 @@ def create_post(
             safe_award_for_postlike(db, post_obj=db_post)
         except Exception:
             pass
+
+        try:
+            create_post_notifications(
+                db,
+                post_docid=db_post.docid,
+                author_user_id=current_user_id,
+                privacy=db_post.privacy,
+            )
+        except Exception as exc:  # noqa: PERF203
+            logger.warning("Failed to create notifications for post %s: %s", db_post.docid, exc)
 
         return {
             "status": "success",

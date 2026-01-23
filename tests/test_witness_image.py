@@ -149,3 +149,26 @@ def test_cannot_witness_same_post_twice(app_and_upload_dir):
         data={"content": "second", "parent_docid": parent_docid},
     )
     assert second.status_code == 400
+
+
+def test_witness_list_returns_original_post(app_and_upload_dir):
+    app, _ = app_and_upload_dir
+    email = "list@example.com"
+    parent_docid = _seed_profile_and_post(email, user_id="owner")
+    token = auth.sign_access_jwt(email)
+    client = TestClient(app)
+
+    created = client.post(
+        "/api/witness",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"content": "list witness", "parent_docid": parent_docid},
+    )
+    assert created.status_code == 200, created.text
+
+    resp = client.get("/api/witness-list")
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()["data"]
+    assert payload["pageinfo"]["total_items"] == 1
+    witness_entry = payload["witnesses"][0]
+    assert witness_entry["original_post"]["docid"] == parent_docid
+    assert witness_entry["content"] == "list witness"

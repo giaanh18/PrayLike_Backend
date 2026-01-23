@@ -1,3 +1,4 @@
+import logging
 import math
 import uuid
 from pathlib import Path
@@ -12,6 +13,7 @@ from database import get_db
 from dependencies import get_current_userid, get_optional_userid
 from models import Post, PostAmen, UserFriend, UserProfile
 from routers.posts import Category, Event, PostItem, Privacy
+from services.notifications import create_amen_notification, create_comment_notification
 from ycoin.ycoin_service import ensure_amen_granted, remove_amen_grant, safe_award_for_postlike
 from pydantic import BaseModel
 
@@ -19,6 +21,7 @@ router = APIRouter(prefix="/api", tags=["Interactions"])
 WITNESS_UPLOAD_DIR = Path("uploads") / "witnesses"
 WITNESS_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_WITNESS_IMAGE_BYTES = 1 * 1024 * 1024  # 1MB 單張限制
+logger = logging.getLogger(__name__)
 
 
 class CommentCreate(BaseModel):
@@ -144,6 +147,9 @@ def create_comment(
             Post.docid == docid,
             Post.event.in_([Event.POST.value, Event.WITNESS.value])  # 確保是貼文
         ).first()
+        target_event = (
+            target_post._resolved_event() if target_post and hasattr(target_post, "_resolved_event") else getattr(target_post, "event", "")
+        ) or ""
 
         if not target_post:
             raise HTTPException(
@@ -171,6 +177,16 @@ def create_comment(
             safe_award_for_postlike(db, post_obj=db_comment)
         except Exception:
             pass
+        if target_event == Event.POST.value:
+            try:
+                create_comment_notification(
+                    db,
+                    post_docid=target_post.docid,
+                    post_owner_id=target_post.userid,
+                    actor_user_id=current_user_id,
+                )
+            except Exception as exc:  # noqa: PERF203
+                logger.warning("Failed to create comment notification for %s: %s", target_post.docid, exc)
 
         return {
             "status": "success",
@@ -209,6 +225,7 @@ def amen_post(
     if not docid:
         raise HTTPException(status_code=400, detail="docid 不可為空")
 
+    amen_created = False
     target_post = db.query(Post).filter(
         Post.docid == docid,
         Post.event.in_([Event.POST.value, Event.WITNESS.value, Event.COMMENT.value])
@@ -281,6 +298,21 @@ def amen_post(
         message = "Amen 成功" if amened else "已收回 Amen"
 
     amen_count = target_post.cached_amen_count if target_post and hasattr(target_post, "cached_amen_count") else 0
+
+    if (
+        amen_created
+        and target_event == Event.POST.value
+        and current_user_id != target_post.userid
+    ):
+        try:
+            create_amen_notification(
+                db,
+                post_docid=docid,
+                post_owner_id=target_post.userid,
+                actor_user_id=current_user_id,
+            )
+        except Exception as exc:  # noqa: PERF203
+            logger.warning("Failed to create amen notification for %s: %s", docid, exc)
 
     return {
         "status": "success",
@@ -487,7 +519,7 @@ def get_witness_list(
         ).subquery() if parent_docids else None
 
         parent_posts_map = {}
-        if parent_profiles_subq:
+        if parent_profiles_subq is not None:
             parent_posts = db.query(
                 Post,
                 parent_profiles_subq.c.avatar_url.label("avatar_url")
