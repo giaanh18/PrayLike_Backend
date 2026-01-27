@@ -93,6 +93,7 @@ def seed_friendship(db, user_a: str, user_b: str):
 def create_post(client: TestClient, user_id: str, privacy: Privacy = Privacy.PUBLIC):
     payload = {
         "content": f"hello from {user_id}",
+        "title": f"{user_id} title",
         "category": Category.PERSONAL_FAMILY.value,
         "privacy": privacy.value,
     }
@@ -202,6 +203,8 @@ def test_comment_notification_sent_to_owner(client: TestClient):
     assert note["notification_type"] == "commented_on_post"
     assert note["reason"] == "comment"
     assert note["actor_user_id"] == "guest"
+    assert note["post_title"] == "owner title"
+    assert "hello from owner" in note["post_preview"]
 
     # 自己留言不應產生通知
     client.post(
@@ -239,6 +242,8 @@ def test_amen_notification_sent_to_owner(client: TestClient):
     assert note["notification_type"] == "amened_post"
     assert note["reason"] == "amen"
     assert note["actor_user_id"] == "fan"
+    assert note["post_title"] == "poster title"
+    assert "hello from poster" in note["post_preview"]
 
     # 自己 Amen 自己不發通知
     client.post(f"/api/posts/{docid}/amen", headers={"X-Test-User": "poster"})

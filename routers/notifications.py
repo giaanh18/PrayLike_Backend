@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Dict, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -6,7 +6,12 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_userid
-from models import Notification, utc_now
+from models import Notification, Post, utc_now
+from services.notifications import (
+    AMENED_POST_TYPE,
+    COMMENTED_ON_POST_TYPE,
+    POST_CREATED_TYPE,
+)
 
 router = APIRouter(prefix="/api", tags=["Notifications"])
 
@@ -21,6 +26,8 @@ class NotificationItem(BaseModel):
     is_read: bool
     created_at: Optional[str]
     read_at: Optional[str]
+    post_title: Optional[str] = None
+    post_preview: Optional[str] = None
 
 
 class NotificationListData(BaseModel):
@@ -64,12 +71,44 @@ def list_notifications(
         query = query.filter(Notification.is_read.is_(False))
 
     total_items = query.count()
-    notifications = query.order_by(Notification.created_at.desc()).offset(offset).limit(limit).all()
+    notifications = (
+        query.order_by(Notification.created_at.desc()).offset(offset).limit(limit).all()
+    )
+
+    # 取得相關貼文的標題與內容摘要
+    post_docids = {
+        note.post_docid
+        for note in notifications
+        if note.notification_type in {POST_CREATED_TYPE, COMMENTED_ON_POST_TYPE, AMENED_POST_TYPE}
+    }
+    post_map: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+    if post_docids:
+        posts = db.query(Post.docid, Post.title, Post.content).filter(Post.docid.in_(post_docids)).all()
+        post_map = {docid: (title, content) for docid, title, content in posts}
+
+    def _preview(content: Optional[str], limit_len: int = 80) -> Optional[str]:
+        if not content:
+            return None
+        cleaned = content.strip()
+        if len(cleaned) <= limit_len:
+            return cleaned
+        return cleaned[:limit_len] + "..."
 
     return {
         "status": "success",
         "data": {
-            "notifications": [item.to_dict() for item in notifications],
+            "notifications": [
+                {
+                    **item.to_dict(),
+                    "post_title": post_map.get(item.post_docid, (None, None))[0]
+                    if item.post_docid in post_map
+                    else None,
+                    "post_preview": _preview(post_map.get(item.post_docid, (None, None))[1])
+                    if item.post_docid in post_map
+                    else None,
+                }
+                for item in notifications
+            ],
             "total": total_items,
             "unread_count": unread_count
         },

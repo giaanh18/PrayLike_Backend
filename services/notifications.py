@@ -14,11 +14,17 @@ logger = logging.getLogger(__name__)
 class NotificationReason(str, Enum):
     FRIEND = "friend"
     TRIBE = "tribe"
+    TRIBE_ACTIVITY = "tribe_activity"
+    FRIEND_INVITATION = "friend_invitation"
+    FRIEND_ACCEPT = "friend_accept"
 
 
 POST_CREATED_TYPE = "post_created"
 COMMENTED_ON_POST_TYPE = "commented_on_post"
 AMENED_POST_TYPE = "amened_post"
+TRIBE_ACTIVITY_PUBLISHED_TYPE = "tribe_activity_published"
+FRIEND_REQUEST_RECEIVED_TYPE = "friend_request_received"
+FRIEND_REQUEST_ACCEPTED_TYPE = "friend_request_accepted"
 
 PUBLIC_PRIVACY = "public"
 FAMILY_PRIVACY = "family"
@@ -178,5 +184,58 @@ def create_amen_notification(
         post_docid=post_docid,
         notification_type=AMENED_POST_TYPE,
         reason="amen",
+    )
+    return _save_notification(db, note)
+
+
+def create_tribe_activity_notifications(
+    db: Session, *, activity_id: str, creator_user_id: str
+) -> List[Notification]:
+    tribe = _get_author_tribe(db, creator_user_id)
+    if tribe is None:
+        return []
+    recipients = [
+        row[0]
+        for row in db.query(UserProfile.user_id).filter(
+            UserProfile.tribe == tribe, UserProfile.user_id != creator_user_id
+        )
+    ]
+    notifications: List[Notification] = []
+    for recipient in recipients:
+        note = Notification(
+            recipient_user_id=recipient,
+            actor_user_id=creator_user_id,
+            post_docid=activity_id,
+            notification_type=TRIBE_ACTIVITY_PUBLISHED_TYPE,
+            reason=NotificationReason.TRIBE_ACTIVITY.value,
+        )
+        saved = _save_notification(db, note)
+        if saved:
+            notifications.append(saved)
+    return notifications
+
+
+def create_friend_request_notification(
+    db: Session, *, invitation_id: int, requester_id: str, target_id: str
+) -> Optional[Notification]:
+    note = Notification(
+        recipient_user_id=target_id,
+        actor_user_id=requester_id,
+        post_docid=str(invitation_id),
+        notification_type=FRIEND_REQUEST_RECEIVED_TYPE,
+        reason=NotificationReason.FRIEND_INVITATION.value,
+    )
+    return _save_notification(db, note)
+
+
+def create_friend_accept_notification(
+    db: Session, *, invitation_id: int, accepter_id: str, requester_id: str
+) -> Optional[Notification]:
+    note = Notification(
+        recipient_user_id=requester_id,
+        actor_user_id=accepter_id,
+        post_docid=str(invitation_id),
+        notification_type=FRIEND_REQUEST_ACCEPTED_TYPE,
+        reason=NotificationReason.FRIEND_ACCEPT.value,
     )
     return _save_notification(db, note)

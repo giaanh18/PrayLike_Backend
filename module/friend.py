@@ -1,3 +1,4 @@
+import logging
 from enum import Enum
 from typing import List, Literal, Optional
 
@@ -9,8 +10,13 @@ from database import get_db
 from dependencies import get_current_userid
 from models import FriendInvitation, UserFriend, UserProfile, format_as_utc, utc_now
 from pydantic import BaseModel
+from services.notifications import (
+    create_friend_accept_notification,
+    create_friend_request_notification,
+)
 
 router = APIRouter(prefix="/api", tags=["Friends"])
+logger = logging.getLogger(__name__)
 
 
 class InvitationStatus(str, Enum):
@@ -238,6 +244,19 @@ def invite_friend(
             _create_friendship(db, requester, target)
             db.commit()
             db.refresh(reverse_pending)
+            try:
+                create_friend_accept_notification(
+                    db,
+                    invitation_id=reverse_pending.id,
+                    accepter_id=requester,
+                    requester_id=target,
+                )
+            except Exception as exc:  # noqa: PERF203
+                logger.warning(
+                    "Failed to create friend accept notification for invitation %s: %s",
+                    reverse_pending.id,
+                    exc,
+                )
         except Exception as exc:
             db.rollback()
             raise HTTPException(status_code=500, detail=f"接受好友邀請失敗: {str(exc)}")
@@ -277,6 +296,19 @@ def invite_friend(
         db.add(invite)
         db.commit()
         db.refresh(invite)
+        try:
+            create_friend_request_notification(
+                db,
+                invitation_id=invite.id,
+                requester_id=requester,
+                target_id=target,
+            )
+        except Exception as exc:  # noqa: PERF203
+            logger.warning(
+                "Failed to create friend request notification for invitation %s: %s",
+                invite.id,
+                exc,
+            )
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"建立好友邀請失敗: {str(exc)}")
@@ -351,6 +383,20 @@ def respond_invite(
             _create_friendship(db, invite.requester_user_id, invite.target_user_id)
         db.commit()
         db.refresh(invite)
+        if payload.accept:
+            try:
+                create_friend_accept_notification(
+                    db,
+                    invitation_id=invite.id,
+                    accepter_id=current_user_id,
+                    requester_id=invite.requester_user_id,
+                )
+            except Exception as exc:  # noqa: PERF203
+                logger.warning(
+                    "Failed to create friend accept notification for invitation %s: %s",
+                    invite.id,
+                    exc,
+                )
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"更新邀請狀態失敗: {str(exc)}")

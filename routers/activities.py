@@ -1,5 +1,6 @@
 """Tribe activities module: independent flow for event planning and publishing."""
 
+import logging
 import math
 import uuid
 from datetime import date, time
@@ -14,6 +15,7 @@ from sqlalchemy.orm import aliased
 from database import get_db
 from dependencies import get_current_userid
 from models import TribeActivity, UserProfile, utc_now
+from services.notifications import create_tribe_activity_notifications
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/activities", tags=["Tribe Activities"])
@@ -266,6 +268,15 @@ async def create_activity(
         db.add(activity)
         db.commit()
         db.refresh(activity)
+        try:
+            create_tribe_activity_notifications(
+                db,
+                activity_id=str(activity.activity_id),
+                creator_user_id=current_user_id,
+            )
+        except Exception as exc:  # noqa: PERF203
+            logger = logging.getLogger(__name__)
+            logger.warning("Failed to notify tribe activity %s: %s", activity.activity_id, exc)
         return {
             "status": "success",
             "data": _to_item(activity, creator_tribe=tribe),
@@ -442,6 +453,16 @@ def publish_activity(
         db.add(activity)
         db.commit()
         db.refresh(activity)
+        if payload.publish:
+            try:
+                create_tribe_activity_notifications(
+                    db,
+                    activity_id=str(activity.activity_id),
+                    creator_user_id=current_user_id,
+                )
+            except Exception as exc:  # noqa: PERF203
+                logger = logging.getLogger(__name__)
+                logger.warning("Failed to notify tribe activity publish %s: %s", activity.activity_id, exc)
         return {
             "status": "success",
             "data": _to_item(activity, creator_tribe=creator_tribe),
