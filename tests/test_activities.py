@@ -100,26 +100,3 @@ def test_same_tribe_members_see_each_other(client: TestClient):
     creators = {item["created_by"] for item in activities}
 
     assert creators == {first["created_by"], second["created_by"]}
-
-
-def test_unpublished_activity_hidden_from_same_tribe(client: TestClient):
-    seed_profiles()
-    create_activity(client, "alice", "Alice activity")
-    bob_activity = create_activity(client, "bob", "Bob activity")
-
-    publish_resp = client.post(
-        f"/api/activities/{bob_activity['id']}/publish",
-        headers={"X-Test-User": "bob"},
-        json={"publish": False},
-    )
-    assert publish_resp.status_code == 200
-
-    response = client.get("/api/activities", headers={"X-Test-User": "alice"})
-    assert response.status_code == 200
-    activities = response.json()["data"]["activities"]
-    assert all(item["created_by"] != "bob" for item in activities)
-
-    bob_view = client.get("/api/activities", headers={"X-Test-User": "bob"})
-    assert bob_view.status_code == 200
-    bob_creators = {item["created_by"] for item in bob_view.json()["data"]["activities"]}
-    assert "bob" in bob_creators

@@ -31,7 +31,7 @@ FAMILY_PRIVACY = "family"
 TRIBE_PRIVACY = "tribe"
 INDIVIDUAL_PRIVACY = "individual"
 
-
+#取得該使用者的所有朋友ID
 def _get_friend_ids(db: Session, user_id: str) -> Set[str]:
     relations = db.query(UserFriend).filter(
         or_(UserFriend.user_id == user_id, UserFriend.friend_user_id == user_id)
@@ -43,7 +43,7 @@ def _get_friend_ids(db: Session, user_id: str) -> Set[str]:
             friend_ids.add(other_id)
     return friend_ids
 
-
+#查詢該使用者所屬的Tribe
 def _get_author_tribe(db: Session, user_id: str) -> Optional[int]:
     profile = (
         db.query(UserProfile.tribe)
@@ -57,17 +57,15 @@ def _get_author_tribe(db: Session, user_id: str) -> Optional[int]:
         return None
     return int(tribe_code)
 
-
+#取得該Tribe的所有成員ID
 def _get_tribe_member_ids(db: Session, tribe: Optional[int]) -> Set[str]:
     if tribe is None:
         return set()
     rows = db.query(UserProfile.user_id).filter(UserProfile.tribe == tribe).all()
     return {row[0] for row in rows if row and row[0]}
 
-
-def build_post_notification_targets(
-    db: Session, *, author_user_id: str, privacy: str
-) -> Dict[str, NotificationReason]:
+#計算通知受眾
+def build_post_notification_targets(db: Session, *, author_user_id: str, privacy: str) -> Dict[str, NotificationReason]:
     normalized_privacy = (privacy or "").strip().lower()
     if not normalized_privacy or normalized_privacy == INDIVIDUAL_PRIVACY:
         return {}
@@ -87,16 +85,16 @@ def build_post_notification_targets(
 
     return recipients
 
-
+#資料庫寫入
 def _save_notification(db: Session, notification: Notification) -> Optional[Notification]:
-    db.add(notification)
+    db.add(notification)        # 1. 將物件加入 Session (暫存區)
     try:
-        db.commit()
-        db.refresh(notification)
-        return notification
-    except IntegrityError:
-        db.rollback()
-        return None
+        db.commit()             # 2. 提交交易 (真正寫入資料庫)
+        db.refresh(notification)# 3. 重新整理物件 (取得 DB 產生的 ID / Timestamp)
+        return notification     # 4. 回傳寫入成功的物件
+    except IntegrityError: #資料完整性錯誤
+        db.rollback()      #取消此次操作
+        return None   
     except Exception as exc:  # noqa: PERF203
         db.rollback()
         logger.warning(
@@ -106,10 +104,8 @@ def _save_notification(db: Session, notification: Notification) -> Optional[Noti
         )
         return None
 
-
-def create_post_notifications(
-    db: Session, *, post_docid: str, author_user_id: str, privacy: str
-) -> List[Notification]:
+#找出誰該收到通知，並將通知寫入資料庫
+def create_post_notifications(db: Session, *, post_docid: str, author_user_id: str, privacy: str) -> List[Notification]:
     recipients = build_post_notification_targets(
         db, author_user_id=author_user_id, privacy=privacy
     )

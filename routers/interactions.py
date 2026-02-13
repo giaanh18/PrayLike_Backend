@@ -20,7 +20,7 @@ from pydantic import BaseModel
 router = APIRouter(prefix="/api", tags=["Interactions"])
 WITNESS_UPLOAD_DIR = Path("uploads") / "witnesses"
 WITNESS_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-MAX_WITNESS_IMAGE_BYTES = 1 * 1024 * 1024  # 1MB 單張限制
+MAX_WITNESS_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB 單張限制
 logger = logging.getLogger(__name__)
 
 
@@ -100,7 +100,7 @@ async def _save_witness_image(file: UploadFile) -> str:
     if len(content) > MAX_WITNESS_IMAGE_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="見證圖片大小不可超過 1MB",
+            detail="見證圖片大小不可超過 10MB",
         )
     suffix = Path(file.filename).suffix if file.filename else ""
     filename = f"{uuid.uuid4().hex}{suffix}"

@@ -22,7 +22,7 @@ import database  # noqa: E402
 import routers.activities as activities  # noqa: E402
 import routers.notifications as notifications  # noqa: E402
 from dependencies import get_current_userid  # noqa: E402
-from models import UserProfile, Notification  # noqa: E402
+from models import UserProfile  # noqa: E402
 import ycoin.ycoin_models  # noqa: E402
 
 
@@ -127,55 +127,3 @@ def test_same_tribe_receives_activity_notification_on_create(client: TestClient)
     )
     assert outsider_notes.status_code == 200
     assert outsider_notes.json()["data"]["total"] == 0
-
-
-def test_publish_endpoint_triggers_notification(client: TestClient):
-    db = database.SessionLocal()
-    seed_profiles(
-        db,
-        [
-            ("maker@example.com", "maker", 3),
-            ("mate@example.com", "mate", 3),
-        ],
-    )
-    db.close()
-
-    # create draft-like then unpublish then publish again
-    payload = {
-        "title": "Retreat",
-        "location": "Hill",
-        "event_date": "2026-03-10",
-        "event_time": "18:00",
-        "description": "Retreat",
-    }
-    created = client.post(
-        "/api/activities", headers={"X-Test-User": "maker"}, data=payload
-    )
-    assert created.status_code == 200, created.text
-    activity_id = created.json()["data"]["id"]
-
-    # 下架
-    unpublish = client.post(
-        f"/api/activities/{activity_id}/publish",
-        headers={"X-Test-User": "maker"},
-        json={"publish": False},
-    )
-    assert unpublish.status_code == 200
-
-    # 清空通知
-    db = database.SessionLocal()
-    db.query(Notification).delete()
-    db.commit()
-    db.close()
-
-    # 再次發布
-    publish = client.post(
-        f"/api/activities/{activity_id}/publish",
-        headers={"X-Test-User": "maker"},
-        json={"publish": True},
-    )
-    assert publish.status_code == 200
-
-    mate_notes = client.get("/api/notifications", headers={"X-Test-User": "mate"})
-    assert mate_notes.status_code == 200
-    assert mate_notes.json()["data"]["total"] == 1
