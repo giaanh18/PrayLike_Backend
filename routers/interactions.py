@@ -13,7 +13,7 @@ from database import get_db
 from dependencies import get_current_userid, get_optional_userid
 from models import Post, PostAmen, UserFriend, UserProfile
 from routers.posts import Category, Event, PostItem, Privacy
-from services.notifications import create_amen_notification, create_comment_notification
+from services.notifications import create_amen_notification, create_comment_notification, create_post_notifications
 from ycoin.ycoin_service import ensure_amen_granted, remove_amen_grant, safe_award_for_postlike
 from pydantic import BaseModel
 
@@ -392,6 +392,19 @@ async def create_witness(
             safe_award_for_postlike(db, post_obj=db_witness)
         except Exception:
             pass
+
+        # === ✅ 新增：發送見證發佈通知給朋友/部落 ===
+        # ==========================================
+        try:
+            create_post_notifications(
+                db,
+                post_docid=db_witness.docid,
+                author_user_id=current_user_id,
+                privacy=db_witness.privacy
+            )
+        except Exception as exc:
+            logger.warning("Failed to create witness notifications for %s: %s", db_witness.docid, exc)
+        # ==========================================
 
         return {
             "status": "success",

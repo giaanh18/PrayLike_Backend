@@ -291,13 +291,26 @@ def list_activities(
         raise HTTPException(status_code=403, detail="尚未設定支派，無法查看活動")
 
     query, creator_profile = _activity_query_with_creator_tribe(db)
-
-    query = query.filter(
-        or_(
-            TribeActivity.created_by == current_user_id,
-            and_(creator_profile.tribe == viewer_tribe, TribeActivity.status == "published")
+    # ✅ 新增邏輯：全域支派 vs 一般支派的可視範圍
+    if viewer_tribe == 0:
+        # 支派 0 可以看到所有已發布的活動，以及自己建立的草稿/活動
+        query = query.filter(
+            or_(
+                TribeActivity.created_by == current_user_id,
+                TribeActivity.status == "published"
+            )
         )
-    )
+    else:
+        # 一般支派能看到：自己建立的、同支派已發布的、全域支派(0)已發布的活動
+        query = query.filter(
+            or_(
+                TribeActivity.created_by == current_user_id,
+                and_(
+                    or_(creator_profile.tribe == viewer_tribe, creator_profile.tribe == 0),
+                    TribeActivity.status == "published"
+                )
+            )
+        )
 
     total_items = query.count()
     total_pages = max(math.ceil(total_items / limit), 1)
@@ -339,6 +352,12 @@ def get_activity(
     activity, creator_tribe = _get_activity_or_404(db, activity_id)
     if activity.created_by != current_user_id:
         viewer_tribe = _resolve_tribe(db, current_user_id)
+        # ✅ 新增邏輯：判斷權限
+        is_global_viewer = (viewer_tribe == 0)
+        is_same_tribe = (creator_tribe == viewer_tribe)
+        is_global_activity = (creator_tribe == 0)
+        has_permission = is_global_viewer or is_same_tribe or is_global_activity
+        
         if viewer_tribe is None or creator_tribe != viewer_tribe or not activity.is_published:
             raise HTTPException(status_code=403, detail="僅限同支派成員查看")
     return {

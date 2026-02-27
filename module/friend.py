@@ -101,6 +101,7 @@ class FriendListItem(BaseModel):
     email: Optional[str]
     tribe: Optional[int]
     friend_since: Optional[str]
+    avatar_url: Optional[str] = None
 
 
 class FriendListData(BaseModel):
@@ -204,6 +205,8 @@ def invite_friend(
 ):
     requester = current_user_id
     target = payload.target_user_id.strip() if payload.target_user_id else ""
+
+    #基本防呆機制
     if not target:
         raise HTTPException(status_code=400, detail="target_user_id 不可為空")
     if requester == target:
@@ -450,6 +453,7 @@ def list_user_friends(
             "email": profile.email if profile else None,
             "tribe": int(profile.tribe) if profile and profile.tribe is not None else None,
             "friend_since": format_as_utc(created_at),
+            "avatar_url": profile.avatar_url.strip() if profile and getattr(profile, "avatar_url", None) else None,
         })
 
     return {

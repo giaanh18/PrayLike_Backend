@@ -164,6 +164,7 @@ def _extract_avatar_url(user_payload: Any) -> Optional[str]:
 
 
 TRIBE_LABELS: Dict[int, str] = {
+    0: "honggggggg",
     1: "Judah",
     2: "Reuben",
     3: "Gad",
@@ -175,7 +176,7 @@ TRIBE_LABELS: Dict[int, str] = {
     9: "Issachar",
     10: "Zebulun",
     11: "Joseph",
-    12: "Benjamin)",
+    12: "Benjamin",
 }
 
 TRIBE_OPTIONS: List[Dict[str, object]] = [
@@ -341,7 +342,7 @@ class ProfileUpsertBody(BaseModel):
 
 
 class TribeSelectBody(BaseModel):
-    tribe: int = Field(..., ge=1, le=12, description="選擇的支派編號 (1-12)")
+    tribe: int = Field(..., ge=0, le=12, description="選擇的支派編號 (1-12)")
 
     @validator("tribe")
     def validate_tribe(cls, value: int) -> int:

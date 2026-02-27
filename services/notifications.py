@@ -7,6 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import Notification, UserFriend, UserProfile
+from services.onesignal_service import send_push_notification
+from models import UserProfile  
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +30,7 @@ FRIEND_REQUEST_ACCEPTED_TYPE = "friend_request_accepted"
 
 PUBLIC_PRIVACY = "public"
 FAMILY_PRIVACY = "family"
-TRIBE_PRIVACY = "tribe"
+TRIBE_PRIVACY = "tribe_privacy"
 INDIVIDUAL_PRIVACY = "individual"
 
 #取得該使用者的所有朋友ID
@@ -128,6 +130,10 @@ def create_post_notifications(db: Session, *, post_docid: str, author_user_id: s
         db.commit()
         for item in notifications:
             db.refresh(item)
+        
+        # === ✅ 新增：整批觸發推播 ===
+        trigger_push_notifications(db, notifications)
+        
         return notifications
     except IntegrityError:
         db.rollback()
@@ -140,23 +146,22 @@ def create_post_notifications(db: Session, *, post_docid: str, author_user_id: s
                 saved.append(item)
             except IntegrityError:
                 db.rollback()
-            except Exception as exc:  # noqa: PERF203
+            except Exception as exc:
                 db.rollback()
-                logger.warning(
-                    "Failed to create notification for %s due to %s",
-                    item.recipient_user_id,
-                    exc,
-                )
+                logger.warning("Failed to create notification: %s", exc)
+        
+        # === ✅ 新增：針對個別寫入成功的通知觸發推播 ===
+        if saved:
+            trigger_push_notifications(db, saved)
+            
         return saved
-    except Exception as exc:  # noqa: PERF203
+    except Exception as exc:
         db.rollback()
         logger.warning("Failed to create notifications: %s", exc)
         return []
 
-
-def create_comment_notification(
-    db: Session, *, post_docid: str, post_owner_id: str, actor_user_id: str
-) -> Optional[Notification]:
+#通知發文留言
+def create_comment_notification(db: Session, *, post_docid: str, post_owner_id: str, actor_user_id: str) -> Optional[Notification]:
     if actor_user_id == post_owner_id:
         return None
     note = Notification(
@@ -166,12 +171,15 @@ def create_comment_notification(
         notification_type=COMMENTED_ON_POST_TYPE,
         reason="comment",
     )
-    return _save_notification(db, note)
+    saved = _save_notification(db, note)
+    
+    # === ✅ 新增：寫入成功後觸發推播 ===
+    if saved:
+        trigger_push_notifications(db, [saved])
+    return saved
 
-
-def create_amen_notification(
-    db: Session, *, post_docid: str, post_owner_id: str, actor_user_id: str
-) -> Optional[Notification]:
+#通知amen
+def create_amen_notification(db: Session, *, post_docid: str, post_owner_id: str, actor_user_id: str) -> Optional[Notification]:
     if actor_user_id == post_owner_id:
         return None
     note = Notification(
@@ -181,12 +189,16 @@ def create_amen_notification(
         notification_type=AMENED_POST_TYPE,
         reason="amen",
     )
-    return _save_notification(db, note)
+    saved = _save_notification(db, note)
+    
+    # === ✅ 新增：寫入成功後觸發推播 ===
+    if saved:
+        trigger_push_notifications(db, [saved])
+        
+    return saved
 
-
-def create_tribe_activity_notifications(
-    db: Session, *, activity_id: str, creator_user_id: str
-) -> List[Notification]:
+#通知支派活動
+def create_tribe_activity_notifications(db: Session, *, activity_id: str, creator_user_id: str) -> List[Notification]:
     tribe = _get_author_tribe(db, creator_user_id)
     if tribe is None:
         return []
@@ -208,12 +220,15 @@ def create_tribe_activity_notifications(
         saved = _save_notification(db, note)
         if saved:
             notifications.append(saved)
+            
+    # === ✅ 新增：整批觸發推播 ===
+    if notifications:
+        trigger_push_notifications(db, notifications)
+        
     return notifications
 
-
-def create_friend_request_notification(
-    db: Session, *, invitation_id: int, requester_id: str, target_id: str
-) -> Optional[Notification]:
+#通知發送好友邀請
+def create_friend_request_notification(db: Session, *, invitation_id: int, requester_id: str, target_id: str) -> Optional[Notification]:
     note = Notification(
         recipient_user_id=target_id,
         actor_user_id=requester_id,
@@ -221,12 +236,14 @@ def create_friend_request_notification(
         notification_type=FRIEND_REQUEST_RECEIVED_TYPE,
         reason=NotificationReason.FRIEND_INVITATION.value,
     )
-    return _save_notification(db, note)
+    saved = _save_notification(db, note)
+    #寫入成功後，觸發推播
+    if saved:
+        trigger_push_notifications(db, [saved])
+    return saved
 
-
-def create_friend_accept_notification(
-    db: Session, *, invitation_id: int, accepter_id: str, requester_id: str
-) -> Optional[Notification]:
+#通知確認好友
+def create_friend_accept_notification(db: Session, *, invitation_id: int, accepter_id: str, requester_id: str) -> Optional[Notification]:
     note = Notification(
         recipient_user_id=requester_id,
         actor_user_id=accepter_id,
@@ -234,4 +251,61 @@ def create_friend_accept_notification(
         notification_type=FRIEND_REQUEST_ACCEPTED_TYPE,
         reason=NotificationReason.FRIEND_ACCEPT.value,
     )
-    return _save_notification(db, note)
+    saved = _save_notification(db, note)
+    #寫入成功後，觸發推播
+    if saved:
+        trigger_push_notifications(db, [saved])
+    return saved
+
+#onesignal推播通知
+def trigger_push_notifications(db: Session, notifications: List[Notification]):
+    """
+    根據 Notification 列表，統一判斷文案並發送 OneSignal 推播。
+    """
+    if not notifications:
+        return
+
+    for note in notifications:
+        # 取得動作發起人的姓名 (例如：誰加我好友？)
+        actor = db.query(UserProfile).filter(UserProfile.user_id == note.actor_user_id).first()
+        actor_name = actor.name if actor and actor.name else "有人"
+
+        heading = ""
+        content = ""
+        # 準備傳給 App 的資料 (前端可根據 type 決定是否跳轉)
+        data = {"notification_id": note.id, "type": note.notification_type}
+
+        # 根據通知類型決定文案
+        if note.notification_type == FRIEND_REQUEST_RECEIVED_TYPE:
+            heading = "交友邀請"
+            content = f"{actor_name} 想加您為好友"
+        
+        elif note.notification_type == FRIEND_REQUEST_ACCEPTED_TYPE:
+            heading = "邀請已接受"
+            content = f"{actor_name} 接受了您的交友邀請"
+            
+        elif note.notification_type == COMMENTED_ON_POST_TYPE:
+            heading = "新的留言"
+            content = f"{actor_name} 評論了您的貼文"
+            
+        elif note.notification_type == AMENED_POST_TYPE:
+            heading = "收到 Amen"
+            content = f"{actor_name} 對您的貼文說了 Amen"
+
+        elif note.notification_type == TRIBE_ACTIVITY_PUBLISHED_TYPE:
+            heading = "部落新活動"
+            content = "您的部落發佈了新活動，快來看看吧！"
+        
+        elif note.notification_type == POST_CREATED_TYPE:
+            heading = "新的動態"
+            content = f"{actor_name} 分享了一篇新的貼文或見證"
+
+        # 如果有對應文案則發送
+        if heading and content:
+            send_push_notification(
+                target_user_ids=[note.recipient_user_id],
+                heading=heading,
+                content=content,
+                data=data
+            )
+

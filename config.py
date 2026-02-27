@@ -41,6 +41,16 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    #onesignal通知鈴設定
+    onesignal_app_id: str | None = None
+    onesignal_rest_api_key: str | None = None
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
     @field_validator("jwt_secret", "refresh_pepper", "otp_pepper")
     @classmethod
     def _require_non_empty(cls, value: str) -> str:
