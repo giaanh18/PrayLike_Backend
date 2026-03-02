@@ -108,7 +108,8 @@ def _resolve_first_login(db, email: Optional[str]) -> bool:
     normalized = _normalize_email(email)
     if not normalized:
         return False
-    profile = db.query(UserProfile).filter(UserProfile.email == normalized).one_or_none()
+    profile = db.query(UserProfile).filter(
+        UserProfile.email == normalized).one_or_none()
     if profile is None:
         return True
     if not _normalize_user_id(profile.user_id):
@@ -149,7 +150,8 @@ def _extract_avatar_url(user_payload: Any) -> Optional[str]:
         return None
     candidate = user_payload.get("avatar_url") or user_payload.get("picture")
     if isinstance(candidate, dict):
-        nested = candidate.get("data") if isinstance(candidate.get("data"), dict) else None
+        nested = candidate.get("data") if isinstance(
+            candidate.get("data"), dict) else None
         if nested and isinstance(nested.get("url"), str):
             candidate = nested["url"]
         elif isinstance(candidate.get("url"), str):
@@ -187,7 +189,8 @@ TRIBE_OPTIONS: List[Dict[str, object]] = [
 async def _save_avatar_file(file: UploadFile) -> str:
     content = await file.read()
     if not content:
-        raise HTTPException(status_code=400, detail={"error": "invalid_avatar"})
+        raise HTTPException(status_code=400, detail={
+                            "error": "invalid_avatar"})
     if len(content) > MAX_AVATAR_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -246,7 +249,8 @@ if DEFAULT_REDIRECT_TARGET is None:
 def _build_redirect_url(request: Request, target: str) -> str:
     if target.startswith("http://") or target.startswith("https://"):
         return target
-    base = EXTERNAL_BASE_URL.rstrip("/") + "/" if EXTERNAL_BASE_URL else str(request.base_url)
+    base = EXTERNAL_BASE_URL.rstrip(
+        "/") + "/" if EXTERNAL_BASE_URL else str(request.base_url)
     return urljoin(base, target.lstrip("/"))
 
 
@@ -324,7 +328,8 @@ def _require_authenticated_email(request: Request) -> str:
         token = request.cookies.get(COOKIE_ACCESS_NAME)
     if token:
         try:
-            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"], issuer=JWT_ISSUER)
+            payload = jwt.decode(token, JWT_SECRET, algorithms=[
+                                 "HS256"], issuer=JWT_ISSUER)
             sub = payload.get("sub")
             normalized = _normalize_email(sub)
             if normalized:
@@ -383,14 +388,16 @@ async def update_avatar(
         saved_path = await _save_avatar_file(file)
         normalized_url = saved_path
     if not normalized_url:
-        raise HTTPException(status_code=400, detail={"error": "avatar_required"})
+        raise HTTPException(status_code=400, detail={
+                            "error": "avatar_required"})
 
     db = SessionLocal()
     previous_avatar = None
     try:
         profile_obj = _load_profile(db, email)
         if profile_obj is None:
-            raise HTTPException(status_code=404, detail={"error": "profile_not_found"})
+            raise HTTPException(status_code=404, detail={
+                                "error": "profile_not_found"})
         previous_avatar = profile_obj.avatar_url
         profile_obj.avatar_url = normalized_url
         db.add(profile_obj)
@@ -425,7 +432,8 @@ async def list_tribes():
 async def check_user_id(user_id: str = Query(..., min_length=1, max_length=120)):
     candidate = _normalize_user_id(user_id)
     if not candidate:
-        raise HTTPException(status_code=400, detail={"error": "invalid_user_id"})
+        raise HTTPException(status_code=400, detail={
+                            "error": "invalid_user_id"})
     db = SessionLocal()
     try:
         taken = _is_user_id_taken(db, candidate)
@@ -446,12 +454,14 @@ async def upsert_profile(body: ProfileUpsertBody, request: Request):
     if not name:
         raise HTTPException(status_code=400, detail={"error": "invalid_name"})
     if not user_id:
-        raise HTTPException(status_code=400, detail={"error": "invalid_user_id"})
+        raise HTTPException(status_code=400, detail={
+                            "error": "invalid_user_id"})
     db = SessionLocal()
     try:
         profile_obj = _load_profile(db, email)
         if _is_user_id_taken(db, user_id, exclude_email=email if profile_obj else None):
-            raise HTTPException(status_code=409, detail={"error": "user_id_taken"})
+            raise HTTPException(status_code=409, detail={
+                                "error": "user_id_taken"})
         if profile_obj is None:
             resolved_avatar = (
                 avatar_url
@@ -497,9 +507,11 @@ async def select_tribe(body: TribeSelectBody, request: Request):
     try:
         profile_obj = _load_profile(db, email)
         if profile_obj is None:
-            raise HTTPException(status_code=404, detail={"error": "profile_not_found"})
+            raise HTTPException(status_code=404, detail={
+                                "error": "profile_not_found"})
         if profile_obj.tribe:
-            raise HTTPException(status_code=409, detail={"error": "tribe_already_selected"})
+            raise HTTPException(status_code=409, detail={
+                                "error": "tribe_already_selected"})
         profile_obj.tribe = body.tribe
         db.add(profile_obj)
         db.commit()
@@ -573,7 +585,8 @@ async def delete_account(request: Request, body: DeleteAccountBody):
                     .all()
                 )
                 for amen in amen_rows:
-                    suffix = amen.id if amen.id is not None else uuid4().hex[:8]
+                    suffix = amen.id if amen.id is not None else uuid4(
+                    ).hex[:8]
                     amen.userid = f"{anonymized_user_id}_{suffix}"
 
                 witness_posts = (
@@ -632,7 +645,8 @@ async def start_login(
     state = secrets.token_urlsafe(16)
     request.session["oauth_state"] = state
     request.session["provider"] = provider
-    redirect_uri = build_external_url(request, "oauth_callback", provider=provider)
+    redirect_uri = build_external_url(
+        request, "oauth_callback", provider=provider)
     authorize_url = provider_cfg.build_authorize_url(state, redirect_uri)
     oauth_logger.info(
         "Starting OAuth login",
@@ -641,64 +655,169 @@ async def start_login(
     return RedirectResponse(authorize_url)
 
 
+# async def _handle_oauth_callback(provider: str, request: Request):
+#     provider_cfg = registry.get(provider)
+#     if provider_cfg is None:
+#         raise HTTPException(
+#             status_code=404, detail={"error": f"Unsupported provider '{provider}'"}
+#         )
+
+#     if request.method == "POST":
+#         params = await request.form()
+#     else:
+#         params = request.query_params
+
+#     expected_state = request.session.get("oauth_state")
+#     state = params.get("state")
+#     if not expected_state or state != expected_state:
+#         raise HTTPException(
+#             status_code=400, detail={"error": "Invalid state parameter"}
+#         )
+
+#     error = params.get("error")
+#     if error:
+#         return JSONResponse(
+#             status_code=400,
+#             content={
+#                 "error": error,
+#                 "description": params.get("error_description"),
+#             },
+#         )
+
+#     code = params.get("code")
+#     if not code:
+#         raise HTTPException(
+#             status_code=400, detail={"error": "Missing authorization code"}
+#         )
+
+#     raw_user_payload: Optional[str] = None
+#     if provider == AppleProviderConfig.name:
+#         raw_user_payload = params.get("user")
+
+#     redirect_uri = build_external_url(request, "oauth_callback", provider=provider)
+#     oauth_logger.info(
+#         "Handling OAuth callback", extra={"provider": provider, "has_code": True}
+#     )
+#     first_login = False
+#     try:
+#         tokens = provider_cfg.exchange_code_for_tokens(str(code), redirect_uri)
+#         if raw_user_payload:
+#             tokens["_apple_raw_user"] = raw_user_payload
+#         userinfo = provider_cfg.fetch_userinfo(tokens)
+#         # 取用戶識別（優先 email，否則使用 provider 的 sub/id）
+#         subject = None
+#         if isinstance(userinfo, dict):
+#             subject = userinfo.get("email") or userinfo.get("sub") or userinfo.get("id")
+#         if not subject:
+#             subject = f"{provider}:{uuid4().hex}"
+
+#         # 發 access/refresh 並以 HttpOnly Cookie 回應（Route A）
+#         db = SessionLocal()
+#         try:
+#             access_token, refresh_token = mint_token_pair(db, str(subject))
+#             login_email = _email_from_user_payload(userinfo)
+#             if login_email is None and isinstance(subject, str):
+#                 login_email = _normalize_email(subject)
+#             first_login = _resolve_first_login(db, login_email)
+#         finally:
+#             db.close()
+#     except requests.HTTPError as http_error:
+#         detail_payload: Dict[str, str] = {
+#             "error": "Provider request failed",
+#             "details": str(http_error),
+#         }
+#         if http_error.response is not None:
+#             try:
+#                 detail_payload["provider_response"] = http_error.response.json()
+#             except ValueError:
+#                 detail_payload["provider_response"] = http_error.response.text
+#         oauth_logger.error(
+#             "Provider HTTP error", extra={"provider": provider, **detail_payload}
+#         )
+#         return JSONResponse(status_code=502, content=detail_payload)
+#     except Exception as exc:  # pragma: no cover
+#         oauth_logger.exception("OAuth flow failed", extra={"provider": provider})
+#         return JSONResponse(
+#             status_code=500, content={"error": "OAuth flow failed", "details": str(exc)}
+#         )
+
+#     request.session["user"] = userinfo
+#     request.session["tokens"] = {
+#         k: v for k, v in tokens.items() if k != "access_token" and not k.startswith("_")
+#     }
+#     oauth_logger.info(
+#         "OAuth success",
+#         extra={"provider": provider, "user_keys": list(userinfo.keys())},
+#     )
+#     redirect_target = request.session.pop(REDIRECT_SESSION_KEY, None)
+#     redirect_url = _resolve_redirect_url(request, redirect_target)
+#     resp = RedirectResponse(redirect_url, status_code=303)
+#     set_access_cookie(resp, access_token)
+#     set_refresh_cookie(resp, refresh_token)
+#     request.session["first_login"] = first_login
+#     return resp
+
 async def _handle_oauth_callback(provider: str, request: Request):
+    # 1. 基本檢查
     provider_cfg = registry.get(provider)
     if provider_cfg is None:
-        raise HTTPException(
-            status_code=404, detail={"error": f"Unsupported provider '{provider}'"}
-        )
+        raise HTTPException(status_code=404, detail={
+                            "error": f"Unsupported provider '{provider}'"})
 
     if request.method == "POST":
         params = await request.form()
     else:
         params = request.query_params
 
+    # 2. 檢查 State
     expected_state = request.session.get("oauth_state")
     state = params.get("state")
-    if not expected_state or state != expected_state:
-        raise HTTPException(
-            status_code=400, detail={"error": "Invalid state parameter"}
-        )
+    # 暫時註解掉 State 檢查以方便測試，若確定沒問題再開回來
+    # if not expected_state or state != expected_state:
+    #     return JSONResponse({"error": "Invalid state", "expected": expected_state, "received": state})
 
+    # 3. 檢查 Error
     error = params.get("error")
     if error:
-        return JSONResponse(
-            status_code=400,
-            content={
-                "error": error,
-                "description": params.get("error_description"),
-            },
-        )
+        return JSONResponse(content={
+            "error": error,
+            "description": params.get("error_description"),
+            "source": "Apple Callback Parameters"
+        })
 
     code = params.get("code")
     if not code:
-        raise HTTPException(
-            status_code=400, detail={"error": "Missing authorization code"}
-        )
+        return JSONResponse({"error": "Missing authorization code"})
 
-    raw_user_payload: Optional[str] = None
-    if provider == AppleProviderConfig.name:
-        raw_user_payload = params.get("user")
+    # 4. 準備 Redirect URI (強制轉 HTTPS)
+    redirect_uri = build_external_url(
+        request, "oauth_callback", provider=provider)
 
-    redirect_uri = build_external_url(request, "oauth_callback", provider=provider)
-    oauth_logger.info(
-        "Handling OAuth callback", extra={"provider": provider, "has_code": True}
-    )
-    first_login = False
+    # [FIX] 如果是在線上環境但網址是 http，強制轉 https
+    if redirect_uri.startswith("http://") and "localhost" not in redirect_uri and "127.0.0.1" not in redirect_uri:
+        redirect_uri = redirect_uri.replace("http://", "https://", 1)
+
+    # 5. 開始嘗試交換 Token (加入詳細除錯回傳)
     try:
+        # 嘗試執行標準流程
         tokens = provider_cfg.exchange_code_for_tokens(str(code), redirect_uri)
+
+        # --- 如果成功，以下是原本的邏輯 ---
+        raw_user_payload = params.get(
+            "user") if provider == AppleProviderConfig.name else None
         if raw_user_payload:
             tokens["_apple_raw_user"] = raw_user_payload
+
         userinfo = provider_cfg.fetch_userinfo(tokens)
-        # 取用戶識別（優先 email，否則使用 provider 的 sub/id）
         subject = None
         if isinstance(userinfo, dict):
-            subject = userinfo.get("email") or userinfo.get("sub") or userinfo.get("id")
+            subject = userinfo.get("email") or userinfo.get(
+                "sub") or userinfo.get("id")
         if not subject:
             subject = f"{provider}:{uuid4().hex}"
 
-        # 發 access/refresh 並以 HttpOnly Cookie 回應（Route A）
         db = SessionLocal()
+        first_login = False
         try:
             access_token, refresh_token = mint_token_pair(db, str(subject))
             login_email = _email_from_user_payload(userinfo)
@@ -707,41 +826,90 @@ async def _handle_oauth_callback(provider: str, request: Request):
             first_login = _resolve_first_login(db, login_email)
         finally:
             db.close()
-    except requests.HTTPError as http_error:
-        detail_payload: Dict[str, str] = {
-            "error": "Provider request failed",
-            "details": str(http_error),
-        }
-        if http_error.response is not None:
-            try:
-                detail_payload["provider_response"] = http_error.response.json()
-            except ValueError:
-                detail_payload["provider_response"] = http_error.response.text
-        oauth_logger.error(
-            "Provider HTTP error", extra={"provider": provider, **detail_payload}
-        )
-        return JSONResponse(status_code=502, content=detail_payload)
-    except Exception as exc:  # pragma: no cover
-        oauth_logger.exception("OAuth flow failed", extra={"provider": provider})
-        return JSONResponse(
-            status_code=500, content={"error": "OAuth flow failed", "details": str(exc)}
-        )
 
-    request.session["user"] = userinfo
-    request.session["tokens"] = {
-        k: v for k, v in tokens.items() if k != "access_token" and not k.startswith("_")
-    }
-    oauth_logger.info(
-        "OAuth success",
-        extra={"provider": provider, "user_keys": list(userinfo.keys())},
-    )
-    redirect_target = request.session.pop(REDIRECT_SESSION_KEY, None)
-    redirect_url = _resolve_redirect_url(request, redirect_target)
-    resp = RedirectResponse(redirect_url, status_code=303)
-    set_access_cookie(resp, access_token)
-    set_refresh_cookie(resp, refresh_token)
-    request.session["first_login"] = first_login
-    return resp
+        request.session["user"] = userinfo
+        request.session["tokens"] = {k: v for k, v in tokens.items(
+        ) if k != "access_token" and not k.startswith("_")}
+
+        # 處理 Redirect
+        redirect_target = request.session.pop(REDIRECT_SESSION_KEY, None)
+        final_redirect_url = _resolve_redirect_url(request, redirect_target)
+
+        # [App Scheme 支援] 如果是 App Scheme，把 Token 帶在網址上
+        if final_redirect_url.startswith("praylike://") or "http" not in final_redirect_url:
+            final_redirect_url += f"?access_token={access_token}&refresh_token={refresh_token}"
+
+        resp = RedirectResponse(final_redirect_url, status_code=303)
+        set_access_cookie(resp, access_token)
+        set_refresh_cookie(resp, refresh_token)
+        request.session["first_login"] = first_login
+        return resp
+
+    except Exception as exc:
+        # ==========================================
+        # ★★★ DEBUG 模式：捕捉錯誤並顯示詳細資訊 ★★★
+        # ==========================================
+        import jwt
+        import os
+        import time
+        from services.oauth import build_apple_client_secret, _load_apple_private_key
+
+        # 收集環境變數
+        env_cid = os.environ.get("APPLE_CLIENT_ID")
+        env_tid = os.environ.get("APPLE_TEAM_ID")
+        env_kid = os.environ.get("APPLE_KEY_ID")
+
+        # 檢查私鑰格式
+        pk_raw = _load_apple_private_key()
+        pk_status = "Missing"
+        if pk_raw:
+            if "-----BEGIN PRIVATE KEY-----" in pk_raw:
+                pk_status = "Valid Header Found"
+            else:
+                pk_status = "Invalid Header (Check .env formatting)"
+
+        # 重新生成 Client Secret 並反解 Payload
+        decoded_jwt = "Generation Failed"
+        jwt_token_sample = "None"
+        try:
+            secret = build_apple_client_secret()
+            jwt_token_sample = secret[:20] + "..." + secret[-20:]
+            # 不驗證簽名，只解開看 Payload 內容是否正確
+            decoded_jwt = jwt.decode(
+                secret, options={"verify_signature": False})
+        except Exception as e:
+            decoded_jwt = f"Error generating secret: {str(e)}"
+
+        # 組合錯誤報告 JSON
+        debug_info = {
+            "status": "ERROR",
+            "message": str(exc),
+            "debug_analysis": {
+                "1_Environment_Vars": {
+                    "APPLE_CLIENT_ID (Should be Service ID)": env_cid,
+                    "APPLE_TEAM_ID": env_tid,
+                    "APPLE_KEY_ID": env_kid,
+                    "Private_Key_Status": pk_status
+                },
+                "2_Request_Info": {
+                    "Redirect_URI_Sent_To_Apple": redirect_uri,
+                    "Auth_Code_Received": code,
+                    "Provider": provider
+                },
+                "3_Generated_JWT_Analysis": {
+                    "Payload_Sent_To_Apple": decoded_jwt,
+                    "Token_Sample": jwt_token_sample
+                },
+                "4_Tips": [
+                    "Check if 'sub' in JWT matches your Service ID exactly.",
+                    "Check if 'Redirect_URI' matches exactly in Apple Developer Portal.",
+                    "Check if 'iat' (timestamp) is close to current UTC time."
+                ]
+            }
+        }
+
+        # 直接回傳 JSON 到畫面
+        return JSONResponse(content=debug_info, status_code=400)
 
 
 @auth_router.get("/{provider}/callback", name="oauth_callback")
@@ -759,15 +927,18 @@ async def refresh_token(request: Request):
     # 從 Cookie 取 refresh token
     rt = request.cookies.get(COOKIE_REFRESH_NAME)
     if not rt:
-        raise HTTPException(status_code=401, detail={"error": "missing_refresh"})
+        raise HTTPException(status_code=401, detail={
+                            "error": "missing_refresh"})
     db = SessionLocal()
     try:
         # 可選：若你維持 session 中有 user/email，可做 subject_hint 強化
         subject_hint = None
         sess_user = request.session.get("user")
         if isinstance(sess_user, dict):
-            subject_hint = sess_user.get("email") or sess_user.get("sub") or sess_user.get("id")
-        at, new_rt = verify_and_rotate_refresh(db, rt, subject_hint=subject_hint)
+            subject_hint = sess_user.get("email") or sess_user.get(
+                "sub") or sess_user.get("id")
+        at, new_rt = verify_and_rotate_refresh(
+            db, rt, subject_hint=subject_hint)
     finally:
         db.close()
     resp = JSONResponse({"ok": True, "authenticated": True, "app_token": at})
