@@ -30,6 +30,7 @@ class UserProfileResult(BaseModel):
     name: str
     email: Optional[str]
     tribe: Optional[int]
+    avatar_url: Optional[str] = None
 
 
 class UserProfileSearchData(BaseModel):
@@ -55,6 +56,7 @@ class FriendInvitationItem(BaseModel):
     message: Optional[str]
     created_at: Optional[str]
     responded_at: Optional[str]
+    avatar_url: Optional[str] = None
 
 
 class InviteFriendRequest(BaseModel):
@@ -183,7 +185,8 @@ def search_user_by_id(
                     "user_id": profile.user_id,
                     "name": profile.name,
                     "email": profile.email,
-                    "tribe": profile.tribe
+                    "tribe": profile.tribe,
+                    "avatar_url": profile.avatar_url
                 }
                 for profile in sorted_profiles
             ]
@@ -339,20 +342,56 @@ def list_pending_invites(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
+    # 1. 查詢邀請資料
     incoming = db.query(FriendInvitation).filter(
         FriendInvitation.target_user_id == current_user_id,
         FriendInvitation.status == InvitationStatus.PENDING.value
     ).order_by(FriendInvitation.created_at.desc()).all()
+
     outgoing = db.query(FriendInvitation).filter(
         FriendInvitation.requester_user_id == current_user_id,
         FriendInvitation.status == InvitationStatus.PENDING.value
     ).order_by(FriendInvitation.created_at.desc()).all()
 
+    # 2. 收集所有需要查詢頭像的 User ID
+    # 對於 incoming (別人邀我)，我們需要 requester_user_id 的頭像
+    # 對於 outgoing (我邀別人)，我們需要 target_user_id 的頭像
+    related_user_ids = set()
+    for inv in incoming:
+        related_user_ids.add(inv.requester_user_id)
+    for inv in outgoing:
+        related_user_ids.add(inv.target_user_id)
+
+    # 3. 批次查詢 UserProfile
+    avatar_map = {}
+    if related_user_ids:
+        profiles = db.query(UserProfile).filter(
+            UserProfile.user_id.in_(list(related_user_ids))
+        ).all()
+        for p in profiles:
+            if p.avatar_url:
+                avatar_map[p.user_id] = p.avatar_url
+
+    # 4. 組裝資料並填入 avatar_url
+    incoming_list = []
+    for inv in incoming:
+        item = inv.to_dict()
+        # 別人邀我 -> 顯示別人的頭像
+        item["avatar_url"] = avatar_map.get(inv.requester_user_id)
+        incoming_list.append(item)
+
+    outgoing_list = []
+    for inv in outgoing:
+        item = inv.to_dict()
+        # 我邀別人 -> 顯示別人的頭像
+        item["avatar_url"] = avatar_map.get(inv.target_user_id)
+        outgoing_list.append(item)
+
     return {
         "status": "success",
         "data": {
-            "incoming": [inv.to_dict() for inv in incoming],
-            "outgoing": [inv.to_dict() for inv in outgoing]
+            "incoming": incoming_list,
+            "outgoing": outgoing_list
         },
         "message": "取得待處理好友邀請"
     }

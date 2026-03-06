@@ -62,6 +62,7 @@ class ActivityItem(BaseModel):
     created_at: Optional[str]
     updated_at: Optional[str]
     published_at: Optional[str]
+    creator_avatar_url: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -124,7 +125,8 @@ def _activity_query_with_creator_tribe(db: Session):
     creator_profile = aliased(UserProfile)
     query = db.query(
         TribeActivity,
-        creator_profile.tribe.label("creator_tribe")
+        creator_profile.tribe.label("creator_tribe"),
+        creator_profile.avatar_url.label("creator_avatar_url")
     ).outerjoin(creator_profile, creator_profile.user_id == TribeActivity.created_by)
     return query, creator_profile
 
@@ -142,12 +144,18 @@ def _require_owner(activity: TribeActivity, user_id: str):
         raise HTTPException(status_code=403, detail="僅限活動建立者可以執行此操作")
 
 
-def _to_item(activity: TribeActivity, creator_tribe: Optional[int] = None) -> ActivityItem:
+def _to_item(
+    activity: TribeActivity, 
+    creator_tribe: Optional[int] = None, 
+    creator_avatar_url: Optional[str] = None 
+) -> ActivityItem:
     if creator_tribe is not None:
-        activity._creator_tribe = creator_tribe  # 用於 to_dict 輸出
+        activity._creator_tribe = creator_tribe
+    
     data = activity.to_dict()
+    data["creator_avatar_url"] = creator_avatar_url
+    
     return ActivityItem(**data)
-
 
 async def _save_upload_files(files: Optional[Iterable[UploadFile]]) -> List[str]:
     saved_paths: List[str] = []
@@ -214,7 +222,10 @@ async def create_activity(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
-    tribe = _resolve_tribe(db, current_user_id)
+    user_profile = db.query(UserProfile).filter(UserProfile.user_id == current_user_id).one_or_none()
+    tribe = int(user_profile.tribe) if user_profile and user_profile.tribe is not None else None
+    user_avatar = user_profile.avatar_url if user_profile else None # 取得當前用戶頭像
+
     if tribe is None:
         raise HTTPException(status_code=403, detail="尚未設定支派，請先完成支派設定後再建立活動")
 
@@ -266,7 +277,7 @@ async def create_activity(
             logger.warning("Failed to notify tribe activity %s: %s", activity.activity_id, exc)
         return {
             "status": "success",
-            "data": _to_item(activity, creator_tribe=tribe),
+            "data": _to_item(activity, creator_tribe=tribe, creator_avatar_url=user_avatar),
             "message": "活動已建立"
         }
     except Exception as exc:
@@ -324,7 +335,7 @@ def list_activities(
     return {
         "status": "success",
         "data": {
-            "activities": [_to_item(activity, creator_tribe) for activity, creator_tribe in activities],
+            "activities": [_to_item(activity, creator_tribe, avatar) for activity, creator_tribe, avatar in activities],
             "pageinfo": {
                 "current_page": page,
                 "total_pages": max(total_pages, 1),
@@ -349,7 +360,7 @@ def get_activity(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
-    activity, creator_tribe = _get_activity_or_404(db, activity_id)
+    activity, creator_tribe, creator_avatar_url = _get_activity_or_404(db, activity_id)
     if activity.created_by != current_user_id:
         viewer_tribe = _resolve_tribe(db, current_user_id)
         # ✅ 新增邏輯：判斷權限
@@ -362,6 +373,6 @@ def get_activity(
             raise HTTPException(status_code=403, detail="僅限同支派成員查看")
     return {
         "status": "success",
-        "data": _to_item(activity, creator_tribe=creator_tribe),
+        "data": _to_item(activity, creator_tribe=creator_tribe, creator_avatar_url=creator_avatar_url),
         "message": "取得活動成功"
     }
