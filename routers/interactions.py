@@ -13,7 +13,12 @@ from database import get_db
 from dependencies import get_current_userid, get_optional_userid
 from models import Post, PostAmen, UserFriend, UserProfile
 from routers.posts import Category, Event, PostItem, Privacy
-from services.notifications import create_amen_notification, create_comment_notification, create_post_notifications
+from services.notifications import (
+    create_amen_notification,
+    create_comment_notification,
+    create_post_notifications,
+    WITNESS_CREATED_TYPE
+)
 from ycoin.ycoin_service import ensure_amen_granted, remove_amen_grant, safe_award_for_postlike
 from pydantic import BaseModel
 
@@ -148,7 +153,8 @@ def create_comment(
             Post.event.in_([Event.POST.value, Event.WITNESS.value])  # 確保是貼文
         ).first()
         target_event = (
-            target_post._resolved_event() if target_post and hasattr(target_post, "_resolved_event") else getattr(target_post, "event", "")
+            target_post._resolved_event() if target_post and hasattr(
+                target_post, "_resolved_event") else getattr(target_post, "event", "")
         ) or ""
 
         if not target_post:
@@ -186,7 +192,8 @@ def create_comment(
                     actor_user_id=current_user_id,
                 )
             except Exception as exc:  # noqa: PERF203
-                logger.warning("Failed to create comment notification for %s: %s", target_post.docid, exc)
+                logger.warning(
+                    "Failed to create comment notification for %s: %s", target_post.docid, exc)
 
         return {
             "status": "success",
@@ -228,12 +235,14 @@ def amen_post(
     amen_created = False
     target_post = db.query(Post).filter(
         Post.docid == docid,
-        Post.event.in_([Event.POST.value, Event.WITNESS.value, Event.COMMENT.value])
+        Post.event.in_(
+            [Event.POST.value, Event.WITNESS.value, Event.COMMENT.value])
     ).first()
 
     if not target_post:
         raise HTTPException(status_code=404, detail=f"找不到 docid {docid} 的貼文")
-    target_event = (target_post._resolved_event() if hasattr(target_post, "_resolved_event") else target_post.event) or ""
+    target_event = (target_post._resolved_event() if hasattr(
+        target_post, "_resolved_event") else target_post.event) or ""
     is_comment = target_event == Event.COMMENT.value
 
     # 嘗試先刪除既有 Amen，若有則視為收回操作
@@ -243,17 +252,20 @@ def amen_post(
     ).delete(synchronize_session=False)
 
     if deleted:
-        target_post.cached_amen_count = max((target_post.cached_amen_count or 0) - deleted, 0)
+        target_post.cached_amen_count = max(
+            (target_post.cached_amen_count or 0) - deleted, 0)
         try:
             db.add(target_post)
             db.commit()
             db.refresh(target_post)
         except Exception as exc:
             db.rollback()
-            raise HTTPException(status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
+            raise HTTPException(
+                status_code=500, detail=f"收回 Amen 失敗: {str(exc)}")
         if not is_comment:
             try:
-                remove_amen_grant(db, user_id=current_user_id, post_docid=docid)
+                remove_amen_grant(
+                    db, user_id=current_user_id, post_docid=docid)
             except Exception:
                 # 不讓 Y 幣錯誤影響主流程
                 pass
@@ -265,7 +277,8 @@ def amen_post(
         amen = PostAmen(post_docid=docid, userid=current_user_id)
         try:
             db.add(amen)
-            target_post.cached_amen_count = (target_post.cached_amen_count or 0) + 1
+            target_post.cached_amen_count = (
+                target_post.cached_amen_count or 0) + 1
             db.add(target_post)
             db.commit()
             db.refresh(amen)
@@ -290,14 +303,16 @@ def amen_post(
                 db.refresh(target_post)
         if not is_comment:
             try:
-                ensure_amen_granted(db, user_id=current_user_id, post_docid=docid)
+                ensure_amen_granted(
+                    db, user_id=current_user_id, post_docid=docid)
             except Exception:
                 # 不讓 Y 幣錯誤影響主流程
                 pass
 
         message = "Amen 成功" if amened else "已收回 Amen"
 
-    amen_count = target_post.cached_amen_count if target_post and hasattr(target_post, "cached_amen_count") else 0
+    amen_count = target_post.cached_amen_count if target_post and hasattr(
+        target_post, "cached_amen_count") else 0
 
     if (
         amen_created
@@ -312,7 +327,8 @@ def amen_post(
                 actor_user_id=current_user_id,
             )
         except Exception as exc:  # noqa: PERF203
-            logger.warning("Failed to create amen notification for %s: %s", docid, exc)
+            logger.warning(
+                "Failed to create amen notification for %s: %s", docid, exc)
 
     return {
         "status": "success",
@@ -344,7 +360,8 @@ async def create_witness(
     payload = witness
     if payload is None:
         if not content or not parent_docid:
-            raise HTTPException(status_code=400, detail="缺少必要欄位：content、parent_docid")
+            raise HTTPException(
+                status_code=400, detail="缺少必要欄位：content、parent_docid")
         payload = WitnessCreate(content=content, parent_docid=parent_docid)
     image_path: Optional[str] = None
     try:
@@ -400,10 +417,12 @@ async def create_witness(
                 db,
                 post_docid=db_witness.docid,
                 author_user_id=current_user_id,
-                privacy=db_witness.privacy
+                privacy=db_witness.privacy,
+                notification_type=WITNESS_CREATED_TYPE
             )
         except Exception as exc:
-            logger.warning("Failed to create witness notifications for %s: %s", db_witness.docid, exc)
+            logger.warning(
+                "Failed to create witness notifications for %s: %s", db_witness.docid, exc)
         # ==========================================
 
         return {
@@ -514,7 +533,8 @@ def get_witness_list(
 
             base_query = base_query.filter(or_(*visibility_conditions))
         else:
-            base_query = base_query.filter(Post.privacy == Privacy.PUBLIC.value)
+            base_query = base_query.filter(
+                Post.privacy == Privacy.PUBLIC.value)
 
         total_items = base_query.count()
         total_pages = math.ceil(total_items / limit) if total_items > 0 else 1
@@ -539,7 +559,8 @@ def get_witness_list(
             ).outerjoin(
                 parent_profiles_subq, Post.userid == parent_profiles_subq.c.user_id
             ).filter(Post.docid.in_(list(parent_docids))).all()
-            parent_posts_map = {post.docid: (post, avatar_url) for post, avatar_url in parent_posts}
+            parent_posts_map = {post.docid: (
+                post, avatar_url) for post, avatar_url in parent_posts}
 
         # 見證對應的原貼文信息
         result = []

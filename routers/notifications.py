@@ -11,6 +11,7 @@ from services.notifications import (
     AMENED_POST_TYPE,
     COMMENTED_ON_POST_TYPE,
     POST_CREATED_TYPE,
+    WITNESS_CREATED_TYPE
 )
 
 router = APIRouter(prefix="/api", tags=["Notifications"])
@@ -72,18 +73,20 @@ def list_notifications(
 
     total_items = query.count()
     notifications = (
-        query.order_by(Notification.created_at.desc()).offset(offset).limit(limit).all()
+        query.order_by(Notification.created_at.desc()).offset(
+            offset).limit(limit).all()
     )
 
     # 取得相關貼文的標題與內容摘要
     post_docids = {
         note.post_docid
         for note in notifications
-        if note.notification_type in {POST_CREATED_TYPE, COMMENTED_ON_POST_TYPE, AMENED_POST_TYPE}
+        if note.notification_type in {POST_CREATED_TYPE, COMMENTED_ON_POST_TYPE, AMENED_POST_TYPE, WITNESS_CREATED_TYPE}
     }
     post_map: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
     if post_docids:
-        posts = db.query(Post.docid, Post.title, Post.content).filter(Post.docid.in_(post_docids)).all()
+        posts = db.query(Post.docid, Post.title, Post.content).filter(
+            Post.docid.in_(post_docids)).all()
         post_map = {docid: (title, content) for docid, title, content in posts}
 
     def _preview(content: Optional[str], limit_len: int = 80) -> Optional[str]:
@@ -127,7 +130,8 @@ def mark_notification_read(
     db: Session = Depends(get_db),
     current_user_id: str = Depends(get_current_userid)
 ):
-    notification = db.query(Notification).filter(Notification.id == notification_id).first()
+    notification = db.query(Notification).filter(
+        Notification.id == notification_id).first()
     if not notification:
         raise HTTPException(status_code=404, detail="通知不存在")
     if notification.recipient_user_id != current_user_id:
