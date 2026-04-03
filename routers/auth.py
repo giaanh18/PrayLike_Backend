@@ -142,7 +142,7 @@ def _session_first_login(request: Request, user_payload: Any) -> bool:
 
 AVATAR_UPLOAD_DIR = Path("uploads") / "avatars"
 AVATAR_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-MAX_AVATAR_BYTES = 1 * 1024 * 1024  # 1MB 上限，避免過大檔案
+MAX_AVATAR_BYTES = 10 * 1024 * 1024  # 10MB 上限，避免過大檔案
 
 
 def _extract_avatar_url(user_payload: Any) -> Optional[str]:
@@ -854,6 +854,12 @@ async def _handle_oauth_callback(provider: str, request: Request):
         import time
         from services.oauth import build_apple_client_secret, _load_apple_private_key
 
+        apple_error_detail = "No response text available"
+        if hasattr(exc, "response") and exc.response is not None:
+            try:
+                apple_error_detail = exc.response.json()  # 嘗試解析 JSON
+            except:
+                apple_error_detail = exc.response.text   # 否則拿純文字
         # 收集環境變數
         env_cid = os.environ.get("APPLE_CLIENT_ID")
         env_tid = os.environ.get("APPLE_TEAM_ID")
@@ -884,6 +890,7 @@ async def _handle_oauth_callback(provider: str, request: Request):
         debug_info = {
             "status": "ERROR",
             "message": str(exc),
+            "apple_response": apple_error_detail,
             "debug_analysis": {
                 "1_Environment_Vars": {
                     "APPLE_CLIENT_ID (Should be Service ID)": env_cid,
