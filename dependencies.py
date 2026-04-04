@@ -1,7 +1,7 @@
 """Shared request-scoped dependencies for authentication helpers."""
 
 from typing import Optional
-
+import structlog
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -74,6 +74,12 @@ def get_current_userid(
     """FastAPI dependency that requires a resolved user ID."""
     userid = resolve_userid(request, db, subject=subject, allow_anonymous=False)
     assert userid is not None
+
+    # 綁定到 request.state，讓全域 Middleware 在 API 結束時能把 user_id 寫進稽核日誌
+    request.state.user_id = userid
+    #直接綁定到 structlog 的當前 Context
+    structlog.contextvars.bind_contextvars(user_id=userid)
+
     return userid
 
 
