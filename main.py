@@ -89,6 +89,18 @@ app = FastAPI(
     description="CMS",
     lifespan=lifespan
 )
+# --- THÊM ĐOẠN NÀY VÀO ĐÂY ---
+from fastapi.responses import JSONResponse
+import traceback
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc):
+    # In toàn bộ chi tiết lỗi ra màn hình terminal PM2
+    traceback.print_exc() 
+    return JSONResponse(
+        status_code=500,
+        content={"message": "Internal Server Error", "detail": str(exc)},
+    )
 
 # --- 4. 註冊 Middleware (注意順序：AuditLog 建議放在最外層) ---
 # 先加 AuditLogMiddleware 捕捉最原始的請求

@@ -31,10 +31,12 @@ JWT_EXPIRE_MINUTES = settings.jwt_expire_minutes
 
 
 def resolve_session_settings(external_url: Optional[str]) -> dict:
-    settings: dict = {"same_site": "lax", "https_only": False}
+    result: dict = {"same_site": "lax", "https_only": False}
     if external_url and external_url.lower().startswith("https://"):
-        settings.update({"same_site": "none", "https_only": True})
-    return settings
+        result.update({"same_site": "none", "https_only": True})
+    if COOKIE_DOMAIN:
+        result["domain"] = COOKIE_DOMAIN
+    return result
 
 
 session_settings = resolve_session_settings(EXTERNAL_BASE_URL)
@@ -142,7 +144,7 @@ def _new_refresh_record(db: Session, subject: str) -> Tuple[str, RefreshToken]:
     expires_at = (
         now + timedelta(days=REFRESH_TOKEN_DAYS)
         if REFRESH_TOKEN_DAYS > 0
-        else datetime.max.replace(tzinfo=timezone.utc)
+        else datetime(2099, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
     )
     rec = RefreshToken(
         subject=subject,

@@ -55,9 +55,10 @@ class Post(Base):
         Index("ix_create_post_event", "event"),
         Index("ix_create_post_datetime", "datetime"),
         Index("ix_create_post_parent_docid", "parent_docid"),
+        Index("ix_create_post_docid", "docid"),   # ✅ THÊM DÒNG NÀY
     )
     sn = Column(Integer, primary_key=True, autoincrement=True)  # 新的主鍵
-    docid = Column(String(255), nullable=True, unique=True)
+    docid = Column(String(255), nullable=True)
     userid = Column(String(100), nullable=False)
     content = Column(Text, nullable=False)
     datetime = Column(DateTime(timezone=True), default=utc_now)
@@ -69,6 +70,7 @@ class Post(Base):
     privacy = Column(String(20), nullable=False, default="public")  # 貼文隱私權
     cached_amen_count = Column(Integer, nullable=False, default=0)
     image_url = Column(String(500), nullable=True)  # 見證單張圖片（可選）
+    is_delete = Column(Integer, nullable=False, default=0)  # ← THÊM VÀO ĐÂY
 
     def _resolved_event(self) -> str:
         """Gracefully handle legacy rows missing the event value."""
@@ -94,11 +96,12 @@ class Post(Base):
             "timezone": "UTC",
             "category": self.category,
             "privacy": self.privacy,
-            "amen_count": getattr(self, "cached_amen_count", getattr(self, "amen_count", 0)),
+            "amen_count": self.cached_amen_count or 0,
             "amened": getattr(self, "amened", False),
             "witnessed": getattr(self, "witnessed", False),
             "image_url": self.image_url,
             "avatar_url": getattr(self, "avatar_url", None),
+            "is_delete": self.is_delete,  # ← THÊM VÀO ĐÂY
         }
 
 
@@ -109,7 +112,7 @@ class PostAmen(Base):
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    post_docid = Column(String(255), ForeignKey("create_post.docid"), nullable=False, index=True)
+    post_docid = Column(String(255), nullable=False, index=True)
     userid = Column(String(100), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
